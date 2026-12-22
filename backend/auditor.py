@@ -200,7 +200,8 @@ def _save_risk_snapshot(
         if reencoded.shape != orig.shape:
             reencoded = cv2.resize(reencoded, (orig.shape[1], orig.shape[0]))
         panels.append(reencoded)
-    labels = ["原始帧", "脱敏帧", "二次压缩帧"][: len(panels)]
+    # OpenCV 内置 Hershey 字体不支持中文，使用英文短标避免截图左上角出现问号乱码
+    labels = ["Original", "Shielded", "Re-encoded"][: len(panels)]
     annotated = []
     for img, label in zip(panels, labels):
         canvas = img.copy()

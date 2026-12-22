@@ -610,6 +610,15 @@ class EngineAdapter:
 
         progress_cb(0, 0, 0.0, "loading", "正在加载毕设真实推理引擎...")
         cfg = load_config(str(cfg_path))
+        # 将毕设配置中的相对权重路径解析到 core_root 下，避免从 Studio 目录启动时找不到模型权重
+        det_cfg = cfg.get("detector") if isinstance(cfg, dict) else None
+        if isinstance(det_cfg, dict):
+            for key in ("person_model", "face_model"):
+                val = det_cfg.get(key)
+                if isinstance(val, str) and val and not Path(val).is_absolute():
+                    resolved_weight = (core_root / val).resolve()
+                    if resolved_weight.exists():
+                        det_cfg[key] = str(resolved_weight)
 
         trimmed_path, trim_td = _trim_input_video(
             in_path, start_sec, end_sec, fps_in, width, height
