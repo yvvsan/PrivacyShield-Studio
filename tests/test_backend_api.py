@@ -359,3 +359,27 @@ def test_start_sec_end_sec_trims_output(client, uploaded_video):
         count += 1
     cap.release()
     assert count == 5
+
+
+def test_recover_stale_jobs_marks_interrupted_jobs_failed(client, uploaded_video):
+    from backend.store import get_store
+    from backend.worker import get_job_manager
+    from shared.contracts import ShieldJobRequest, ShieldJobResult, ShieldMode
+
+    stale_job = ShieldJobResult(
+        job_id="stale001",
+        video_id=uploaded_video["video_id"],
+        mode=ShieldMode.PROPOSED_FREQ_SCRAMBLE,
+        status=JobStatus.RUNNING,
+    )
+    get_store().save_job(
+        stale_job,
+        ShieldJobRequest(video_id=uploaded_video["video_id"]),
+    )
+
+    recovered = get_job_manager().recover_stale_jobs()
+    assert recovered >= 1
+    updated = get_store().get_job("stale001")
+    assert updated is not None
+    assert updated.status == JobStatus.FAILED
+    assert updated.error and "中断" in updated.error

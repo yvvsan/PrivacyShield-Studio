@@ -19,11 +19,14 @@ frontend/node_modules/
 frontend/dist/
 
 # Runtime storage (uploads, rendered videos, audit screenshots, sqlite db)
+storage/
 storage/uploads/
 storage/outputs/
 storage/audits/
 storage/whitelists/
 *.db
+*.db-shm
+*.db-wal
 *.sqlite3
 *.mp4
 *.avi

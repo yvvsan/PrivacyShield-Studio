@@ -55,8 +55,30 @@ class JobManager:
         if self._task is None or self._task.done():
             self._task = loop.create_task(self._worker_loop())
 
+    def recover_stale_jobs(self) -> int:
+        """服务重启时回收残留的 queued/running 僵尸任务，并清理中间临时视频。"""
+        store = get_store()
+        recovered = 0
+        now = datetime.now()
+        for job in store.list_jobs():
+            if job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
+                job.status = JobStatus.FAILED
+                job.error = "服务重启导致任务中断，请重新提交"
+                job.finished_at = now
+                store.update_job(job)
+                recovered += 1
+        out_root = outputs_dir()
+        for pattern in ("*_raw.mp4", "*_override.mp4"):
+            for tmp_file in out_root.glob(pattern):
+                try:
+                    tmp_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        return recovered
+
     async def startup(self) -> None:
         """应用启动时调用。"""
+        self.recover_stale_jobs()
         self.ensure_started()
 
     async def shutdown(self) -> None:
