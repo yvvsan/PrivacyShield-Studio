@@ -43,7 +43,8 @@ function renderHealth(health) {
   dot.className = 'status-dot status-ok';
   text.textContent = isReal ? '引擎在线 · Real' : '引擎在线 · Mock 模拟';
   const cudaText = cuda === undefined ? '' : (cuda ? 'CUDA 可用' : 'CPU 模式');
-  const coreText = health.core_root_detected === true ? '毕设核心已就绪' : (health.core_root_detected === false ? '毕设核心未检测' : '');
+  const coreDetected = health.core_repo_detected ?? health.core_dir_detected ?? health.core_root_detected;
+  const coreText = coreDetected === true ? '毕设核心已就绪' : (coreDetected === false ? '毕设核心未检测' : '');
   $('engine-meta').textContent = [cudaText, coreText].filter(Boolean).join(' · ');
   $('engine-status').title = `engine_mode=${mode} · CUDA=${cuda ?? '未知'} · ${$('engine-meta').textContent}`;
 }

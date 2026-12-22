@@ -91,6 +91,11 @@ export function mediaUrl(path) {
   if (/^https?:\/\//i.test(path) || path.startsWith('blob:') || path.startsWith('data:')) {
     return path;
   }
-  if (path.startsWith('/')) return path;
-  return `/media/${path.replace(/^\/+/, '')}`;
+  const normalized = String(path).replace(/\\/g, '/').replace(/^\/+/, '');
+  const storageMatch = normalized.match(/(?:^|\/)storage\/(uploads|outputs|audits|whitelists)\/(.+)$/);
+  if (storageMatch) {
+    return `/media/${storageMatch[1]}/${storageMatch[2]}`;
+  }
+  if (String(path).startsWith('/')) return `/${normalized}`;
+  return `/media/${normalized}`;
 }
