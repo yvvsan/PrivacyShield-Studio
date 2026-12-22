@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PrivacyShield Studio · 视频隐私脱敏工作台</title>
-  <link rel="stylesheet" href="./styles.css?v=2">
+  <link rel="stylesheet" href="./styles.css?v=3">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -25,9 +25,9 @@
       <nav class="main-nav" aria-label="主导航">
         <button class="nav-tab is-active" type="button" data-nav="workbench">脱敏工作台</button>
         <button class="nav-tab" type="button" data-nav="audit">红蓝体检</button>
-        <button class="nav-tab is-coming-soon" type="button" id="phase2-tab">
+        <button class="nav-tab" type="button" id="phase2-tab" data-nav="realtime">
           实时摄像头守护
-          <span class="phase-badge">Phase 2</span>
+          <span class="phase-badge phase-live">实时</span>
         </button>
       </nav>
 
@@ -40,7 +40,7 @@
       </div>
     </header>
 
-    <main class="workspace">
+    <main class="workspace" id="workbench-view">
       <!-- 左栏：资源与白名单 -->
       <aside class="panel panel-left" id="panel-left">
         <section class="section">
@@ -315,6 +315,110 @@
       </aside>
     </main>
 
+    <!-- Phase 2：实时摄像头与虚拟摄像头隐私守护 -->
+    <section class="realtime-workspace" id="realtime-view" hidden>
+      <aside class="panel rt-panel-left">
+        <section class="section">
+          <div class="section-head">
+            <h2 class="section-title">实时流输入源</h2>
+            <span class="badge badge-blue" id="rt-engine-badge">Mock 模拟</span>
+          </div>
+          <label class="field">
+            <span class="field-label">输入源类型</span>
+            <select id="rt-source-type">
+              <option value="demo_video" selected>演示视频（循环模拟摄像头）</option>
+              <option value="camera">本机摄像头</option>
+              <option value="uploaded">已上传视频</option>
+            </select>
+          </label>
+          <label class="field" id="rt-camera-wrap" hidden>
+            <span class="field-label">摄像头索引</span>
+            <input type="number" id="rt-camera-index" min="0" max="10" step="1" value="0">
+          </label>
+          <label class="field" id="rt-video-wrap" hidden>
+            <span class="field-label">选择已上传视频</span>
+            <select id="rt-video-id"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">目标推流 FPS</span>
+            <input type="number" id="rt-target-fps" min="5" max="60" step="1" value="30">
+          </label>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2 class="section-title">热切换控制</h2>
+          </div>
+          <label class="field">
+            <span class="field-label">脱敏算法模式（运行中即时生效）</span>
+            <select id="rt-mode"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">主角白名单（运行中热重载）</span>
+            <select id="rt-whitelist-id">
+              <option value="">不启用白名单（脱敏所有目标）</option>
+            </select>
+          </label>
+          <div class="switch-row">
+            <label class="switch"><input type="checkbox" id="rt-draw-debug"><span class="switch-track"></span><span>绘制调试框</span></label>
+            <label class="switch"><input type="checkbox" id="rt-virtual-cam"><span class="switch-track"></span><span>输出虚拟摄像头</span></label>
+          </div>
+          <div class="rt-hint" id="rt-vcam-status">未开启虚拟摄像头（仅网页预览）</div>
+        </section>
+
+        <section class="section">
+          <div class="rt-actions">
+            <button class="btn btn-primary btn-full" type="button" id="rt-start-btn">启动实时守护</button>
+            <button class="btn btn-secondary btn-full" type="button" id="rt-stop-btn" disabled>停止守护</button>
+          </div>
+          <div class="rt-error-box" id="rt-error-box" hidden></div>
+        </section>
+      </aside>
+
+      <section class="panel rt-panel-right">
+        <div class="rt-stage-head">
+          <div class="center-title-group">
+            <h2 class="section-title">实时脱敏预览</h2>
+            <span class="current-video-name" id="rt-source-label">尚未启动实时流</span>
+          </div>
+          <span class="status-pill" id="rt-status-pill">已停止</span>
+        </div>
+
+        <div class="rt-preview-wrap">
+          <img id="rt-feed-img" class="rt-feed-img" alt="实时脱敏视频流" hidden>
+          <div class="rt-placeholder" id="rt-feed-placeholder">选择输入源并点击「启动实时守护」，实时画面将在此展示</div>
+        </div>
+
+        <div class="rt-metrics-grid">
+          <div class="metric-card">
+            <span class="metric-label">端到端延迟</span>
+            <strong class="metric-value" id="rt-metric-latency">—</strong>
+            <span class="metric-target">采集到编码</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">推流 FPS</span>
+            <strong class="metric-value" id="rt-metric-fps">—</strong>
+            <span class="metric-target">实时滑动窗口</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">已处理帧</span>
+            <strong class="metric-value" id="rt-metric-frames">0</strong>
+            <span class="metric-target">累计输出帧</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">队列丢帧</span>
+            <strong class="metric-value" id="rt-metric-dropped">0</strong>
+            <span class="metric-target">丢旧保新策略</span>
+          </div>
+          <div class="metric-card metric-danger">
+            <span class="metric-label">拦截目标数</span>
+            <strong class="metric-value" id="rt-metric-masked">0</strong>
+            <span class="metric-target">当前帧遮蔽</span>
+          </div>
+        </div>
+      </section>
+    </section>
+
     <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
     <div class="modal-backdrop" id="snapshot-modal" hidden>
@@ -331,6 +435,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

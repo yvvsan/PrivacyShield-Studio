@@ -91,6 +91,11 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
+        try:
+            rt_mod = importlib.import_module("realtime.stream_guard")
+            rt_mod.get_stream_guard().stop()
+        except Exception:
+            pass
         await manager.shutdown()
 
 
@@ -393,6 +398,17 @@ def create_app() -> FastAPI:
                 status_code=501,
                 content={"detail": "自然语言 Agent 模块尚未就绪或未安装，请等待 agent 分支合入"},
             )
+
+    # ---------------- 实时摄像头守护路由动态挂载（Phase 2） ---------------- #
+
+    try:
+        realtime_router_module = importlib.import_module("realtime.router")
+        realtime_router = getattr(realtime_router_module, "router", None)
+        if realtime_router is None:
+            raise AttributeError("realtime.router 未导出 router")
+        app.include_router(realtime_router)
+    except Exception:
+        pass
 
     # ---------------- 静态媒体挂载 ---------------- #
 

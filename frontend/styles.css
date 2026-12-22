@@ -607,3 +607,99 @@ input[type="range"] { width: 100%; accent-color: var(--primary); margin: 2px 0; 
   .workspace { grid-template-columns: 240px minmax(0, 1fr) 310px; gap: 8px; padding: 8px; }
   .engine-meta { display: none; }
 }
+
+/* ---------------- Phase 2: 实时摄像头守护 ---------------- */
+.phase-badge.phase-live {
+  background: var(--success-soft);
+  color: var(--success);
+  border-color: #c4e6cf;
+}
+.realtime-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px;
+  overflow: hidden;
+}
+.rt-panel-left { overflow-y: auto; }
+.rt-panel-right {
+  padding: 12px 14px;
+  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.rt-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.rt-preview-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 320px;
+  max-height: 560px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #11161f;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rt-feed-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.rt-placeholder {
+  color: #9aa6b6;
+  font-size: 13px;
+  text-align: center;
+  padding: 20px;
+}
+.rt-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.rt-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rt-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+}
+.rt-hint.is-ok {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: #c4e6cf;
+}
+.rt-hint.is-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: #f6dcb6;
+}
+.rt-error-box {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid #f5c6c2;
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+}
+@media (max-width: 1100px) {
+  .realtime-workspace { grid-template-columns: 1fr; }
+  .rt-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -1,7 +1,8 @@
-import { API_ROUTES, SHIELD_MODES, JOB_STATUS_LABELS, RISK_LEVEL_LABELS, STAGE_LABELS, DEFAULT_AGENT_CHIPS, route, wsUrl, mediaUrl } from './contracts.js?v=2';
-import { api, formatNumber, formatPercent, formatTime, escapeHtml, renderMarkdown, cloneOverride } from './api.js?v=2';
-import { state } from './state.js?v=2';
-import { DualViewer } from './viewer.js?v=2';
+import { API_ROUTES, SHIELD_MODES, JOB_STATUS_LABELS, RISK_LEVEL_LABELS, STAGE_LABELS, DEFAULT_AGENT_CHIPS, route, wsUrl, mediaUrl } from './contracts.js?v=3';
+import { api, formatNumber, formatPercent, formatTime, escapeHtml, renderMarkdown, cloneOverride } from './api.js?v=3';
+import { state } from './state.js?v=3';
+import { DualViewer } from './viewer.js?v=3';
+import { initRealtime, onRealtimeTabEnter, onRealtimeTabLeave, syncRealtimeOptions } from './realtime.js?v=3';
 
 const $ = (id) => document.getElementById(id);
 const viewer = new DualViewer();
@@ -800,15 +801,23 @@ function bindEvents() {
     if (state.activeAuditId) loadAudit(state.activeAuditId);
   });
 
-  $('phase2-tab').addEventListener('click', () => {
-    toast('「实时摄像头守护」为 Phase 2 规划功能，将复用同一引擎与白名单支持摄像头/RTMP 实时遮蔽与虚拟摄像头输出，敬请期待。', 'info', 6500);
-  });
   document.querySelectorAll('.nav-tab[data-nav]').forEach((tab) => {
     tab.addEventListener('click', () => {
-      const target = tab.dataset.nav === 'audit' ? 'panel-right' : 'panel-center';
-      $(target).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const nav = tab.dataset.nav;
+      const isRealtime = nav === 'realtime';
+      const wb = $('workbench-view');
+      const rt = $('realtime-view');
+      if (wb) wb.hidden = isRealtime;
+      if (rt) rt.hidden = !isRealtime;
       document.querySelectorAll('.nav-tab[data-nav]').forEach((t) => t.classList.remove('is-active'));
       tab.classList.add('is-active');
+      if (isRealtime) {
+        onRealtimeTabEnter();
+      } else {
+        onRealtimeTabLeave();
+        const target = nav === 'audit' ? 'panel-right' : 'panel-center';
+        $(target).scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     });
   });
 
@@ -833,9 +842,11 @@ async function bootstrap() {
   renderModeOptions();
   renderAgentChips();
   bindEvents();
+  initRealtime({ toast });
   setInterval(updateTransportAvailability, 500);
   updateTransportAvailability();
   await Promise.allSettled([loadHealth(), loadVideos(), loadWhitelists(), loadJobs(true)]);
+  syncRealtimeOptions();
 }
 
 bootstrap();

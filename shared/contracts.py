@@ -197,4 +197,9 @@ API_ROUTES = {
     "run_audit": "/api/audits",
     "get_audit": "/api/audits/{audit_id}",
     "agent_run": "/api/agent/run",
+    "realtime_start": "/api/realtime/start",
+    "realtime_stop": "/api/realtime/stop",
+    "realtime_config": "/api/realtime/config",
+    "realtime_status": "/api/realtime/status",
+    "realtime_feed": "/api/realtime/feed",
 }

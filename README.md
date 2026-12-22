@@ -23,7 +23,12 @@ PrivacyShield Studio 面向真实短视频创作、Vlog 拍摄与隐私合规交
 
 ![滑块叠加对比与红蓝安全体检看板](assets/studio_slider_audit.png)
 
-### 3. 红蓝安全体检实测捕获的风险帧三联对照图
+### 3. 实时摄像头与虚拟摄像头隐私守护（Phase 2）
+切入顶栏「实时摄像头守护」即可启动低延迟多线程帧管线（`maxsize=2` 有界队列丢旧保新），支持本机摄像头、演示视频循环、RTSP 网络流与可选 `pyvirtualcam` 虚拟摄像头输出，运行中支持无中断热切换脱敏算法模式与白名单特征，底部实时监测端到端延迟、推流 FPS、队列丢帧与拦截目标数。
+
+![实时摄像头与虚拟摄像头隐私守护](assets/studio_realtime_guard.png)
+
+### 4. 红蓝安全体检实测捕获的风险帧三联对照图
 在对整段 1719 帧演示视频进行抽帧复测时，红蓝体检引擎自动捕获大角度低头导致的局部微泄露帧（`frame #690`），并生成 **原图 / 脱敏后 / CRF 28 二次压缩后** 三联对照证据图，便于用户在时间轴精准定位并执行框选人工补码。
 
 ![红蓝体检捕获的风险帧三联对照图](assets/audit_risk_frame_sample.jpg)
@@ -41,7 +46,9 @@ PrivacyShield Studio 面向真实短视频创作、Vlog 拍摄与隐私合规交
 - **自然语言编排 Agent 与标准 MCP Server（`agent/`）**
   支持对接本地或云端 OpenAI 兼容大模型（默认兼容本地 Qwen4 / DeepSeek 等），不可达时自动降级为确定性中文规则解析器（支持算法模式、白名单、紧凑中文时间区间如「前 5 秒」「0 到 3 秒」、CRF 与规划预览检测）；内置标准 stdio MCP Server，对外暴露 4 个工具供外部 Agent 编排调用。
 - **零构建依赖浅色桌面工作台（`frontend/`）**
-  原生 ES Modules + HTML5 Canvas / Video 实现，无需 `npm build` 即可由 FastAPI 直接托管；支持并排/滑块双视图同步播放、逐帧步进、画面拖拽框选人工补码（`force_mask` / `force_unmask`）与红蓝审计报告可视化。
+  原生 ES Modules + HTML5 Canvas / Video 实现，无需 `npm build` 即可由 FastAPI 直接托管；支持并排/滑块双视图同步播放、逐帧步进、画面拖拽框选人工补码（`force_mask` / `force_unmask`）、红蓝审计报告可视化与实时摄像头守护控制台。
+- **低延迟实时摄像头与虚拟摄像头守护（`realtime/`）**
+  基于采集线程（`maxsize=2` 丢旧保新有界队列）与独立 GPU 推理线程解耦架构，提供 MJPEG 实时预览流（`/api/realtime/feed`）与可选 `pyvirtualcam` 虚拟摄像头推流（无虚拟驱动时自动优雅降级）；支持运行中热切换 `ShieldMode`、热重载主角白名单及 `demo_video` 循环模拟源，并在服务退出时自动回收摄像头与后台线程。
 
 ---
 
@@ -56,7 +63,8 @@ PrivacyShield Studio 面向真实短视频创作、Vlog 拍摄与隐私合规交
 | `0:00 ~ 0:20` | 240 帧 | 20.9 s | 32.46 dB | 0.9650 | 0.00% | 0.00% | 0 / 24 | PASS |
 | 整片 `0:00 ~ 2:23` | 1719 帧 | 135.2 s (12.7 FPS) | 34.97 dB | 0.9699 | 1.74% | 1.74% | 3 / 172 | PASS |
 
-- 自动化单元测试覆盖后端 REST API、WebSocket 进度推送、时间段裁剪、人工补码像素级核验、僵尸任务回收、Agent 自然语言解析与降级、MCP 工具注册共 **22 项用例全部通过**。
+- **实时摄像头守护（Phase 2）实测**：同机 `RTX 4070` 真实引擎下以 `female_and_male.mp4` 作为模拟摄像头流、`proposed_freq_scramble` 模式运行，稳态推流 **10.6 ~ 10.7 FPS**，采集到 JPEG 编码端到端延迟 **72.7 ~ 75.1 ms**，冷启动阶段通过有界队列丢弃旧帧保持低延迟不积压，运行中热切换算法模式与白名单无断流。
+- 自动化单元测试覆盖后端 REST API、WebSocket 进度推送、时间段裁剪、人工补码像素级核验、僵尸任务回收、Agent 自然语言解析与降级、MCP 工具注册以及 Phase 2 实时帧管线与 MJPEG 流全链路共 **25 项用例全部通过**。
 
 ---
 
@@ -82,10 +90,14 @@ PrivacyShield-Studio/
 │   ├── index.html            # 零构建依赖三栏专业浅色工作台
 │   ├── viewer.js             # 双画面同步播放、滑块叠加对比与 Canvas 人工补码框选
 │   ├── app.js                # 资产/白名单/任务监控/红蓝体检看板/Agent 交互逻辑
+│   ├── realtime.js           # 实时摄像头守护控制台、MJPEG 预览流与延迟/FPS 仪表盘
 │   ├── api.js / contracts.js # 前端接口封装、路由常量与媒体路径映射
 │   └── styles.css            # 高密度低干扰桌面端视觉样式
-├── realtime/                 # 二期实时摄像头与虚拟摄像头守护扩展位
-├── tests/                    # 22 项前后端与 Agent 自动化单元测试
+├── realtime/
+│   ├── stream_guard.py       # 有界队列采集 + 实时推理/热切换 + 可选 pyvirtualcam 推流
+│   ├── router.py             # /api/realtime/{start,stop,config,status,feed} 控制与 MJPEG 路由
+│   └── schemas.py            # Phase 2 实时守护请求与状态监控模型
+├── tests/                    # 25 项前后端、Agent 与实时守护自动化单元测试
 └── docs/orca/                # 多 Agent 并行开发分路施工单与合流验收手册
 ```
 
@@ -166,7 +178,7 @@ pytest -v
 
 ## 多 Agent 并行工程实践
 
-本项目采用 **Contract-First + Git Worktree 多 Agent 并行协作** 模式开发：先冻结 [`shared/contracts.py`](shared/contracts.py) 与目录所有权规范（[`AGENTS.md`](AGENTS.md)），随后通过 Orca 基于 `main` 并行派生 `feat/backend`、`feat/agent`、`feat/frontend` 三条独立 worktree 分路实现、交叉审查 Diff 并按 [`docs/orca/ORCA_PLAYBOOK.md`](docs/orca/ORCA_PLAYBOOK.md) 顺序合流验收。二期实时摄像头守护规划详见 [`docs/orca/04_worker_realtime_phase2.md`](docs/orca/04_worker_realtime_phase2.md)。
+本项目采用 **Contract-First + Git Worktree 多 Agent 并行协作** 模式开发：先冻结 [`shared/contracts.py`](shared/contracts.py) 与目录所有权规范（[`AGENTS.md`](AGENTS.md)），随后通过 Orca 基于 `main` 并行派生 `feat/backend`、`feat/agent`、`feat/frontend` 三条独立 worktree 分路实现、交叉审查 Diff 并按 [`docs/orca/ORCA_PLAYBOOK.md`](docs/orca/ORCA_PLAYBOOK.md) 顺序合流验收；二期实时摄像头守护模块已按 [`docs/orca/04_worker_realtime_phase2.md`](docs/orca/04_worker_realtime_phase2.md) 落地并完成 GPU 真机闭环验证。
 
 ---
 
