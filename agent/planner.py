@@ -56,6 +56,15 @@ _TIME_RANGE_RE = re.compile(
     rf"(?P<start>{_TIME_TOKEN})\s*(?:到|至|~|～|—|–|-|to)\s*(?P<end>{_TIME_TOKEN})",
     re.IGNORECASE,
 )
+_TIME_RANGE_SHARED_UNIT_RE = re.compile(
+    r"(?P<start>\d+(?:\.\d+)?)\s*(?:到|至|~|～|—|–|-|to)\s*"
+    r"(?P<end>\d+(?:\.\d+)?)\s*(?P<unit>毫秒|ms|秒|s|sec(?:ond)?s?)",
+    re.IGNORECASE,
+)
+_TIME_PREFIX_RE = re.compile(
+    r"(?:前|开头|最开始)\s*(?P<end>\d+(?:\.\d+)?)\s*(?P<unit>毫秒|ms|秒|s|sec(?:ond)?s?)",
+    re.IGNORECASE,
+)
 _CRF_RE = re.compile(r"(?:crf|质量因子|qp)\s*[:=：]?\s*(\d{1,3})", re.IGNORECASE)
 
 _PLAN_ONLY_RE = re.compile(
@@ -89,7 +98,7 @@ _DEBUG_KEYWORDS_RE = re.compile(
 _WHITELIST_RE = re.compile(r"白名单|whitelist|保留(?:我|自己|本人)|豁免", re.IGNORECASE)
 
 _ALL_MASK_RE = re.compile(
-    r"全员|全部人|所有人|全体|全屏打码|全部打码|全员打码|all[\s_-]?mask", re.IGNORECASE
+    r"全员|全部人|所有人|(?<!安)全体|全屏打码|全部打码|全员打码|all[\s_-]?mask", re.IGNORECASE
 )
 _FREQ_RE = re.compile(r"频域|扰动|抗压缩|freq|scramble", re.IGNORECASE)
 _ADAPTIVE_RE = re.compile(r"自适应|模糊|柔化|blur|adaptive", re.IGNORECASE)
@@ -161,13 +170,24 @@ def _parse_time_token(token: str) -> Optional[float]:
 
 
 def extract_time_range(text: str) -> Tuple[Optional[float], Optional[float]]:
-    """从中文指令中提取形如 `0:05 到 0:20`、`5秒到20秒` 的时间区间。"""
+    """从中文指令中提取形如 `0:05 到 0:20`、`5秒到20秒`、`0 到 3 秒`、`前 3 秒` 的时间区间。"""
 
     match = _TIME_RANGE_RE.search(text)
-    if not match:
-        return None, None
-    start = _parse_time_token(match.group("start"))
-    end = _parse_time_token(match.group("end"))
+    if match:
+        start = _parse_time_token(match.group("start"))
+        end = _parse_time_token(match.group("end"))
+    else:
+        shared = _TIME_RANGE_SHARED_UNIT_RE.search(text)
+        if shared:
+            unit = shared.group("unit")
+            start = _parse_time_token(f"{shared.group('start')}{unit}")
+            end = _parse_time_token(f"{shared.group('end')}{unit}")
+        else:
+            prefix = _TIME_PREFIX_RE.search(text)
+            if not prefix:
+                return None, None
+            start = 0.0
+            end = _parse_time_token(f"{prefix.group('end')}{prefix.group('unit')}")
     if start is not None and start < 0:
         start = 0.0
     if end is not None and end < 0:

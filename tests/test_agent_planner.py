@@ -414,3 +414,19 @@ def test_mcp_server_registers_four_tools(monkeypatch: pytest.MonkeyPatch) -> Non
     audit_props = audit_schema.get("properties", {})
     assert "job_id" in audit_props
     assert "simulate_reencode_crf" in audit_props
+
+
+def test_fallback_safe_audit_does_not_trigger_all_mask_and_parses_compact_time_range() -> None:
+    intent = fallback_parse(
+        "把这段视频 0 到 3 秒用抗压缩频域扰动处理，并跑一次红蓝安全体检"
+    )
+    assert intent.mode == ShieldMode.PROPOSED_FREQ_SCRAMBLE
+    assert intent.start_sec == 0.0
+    assert intent.end_sec == 3.0
+    assert intent.auto_audit is True
+
+    prefix_intent = fallback_parse("对前 5 秒做自适应模糊，并跑安全体检")
+    assert prefix_intent.mode == ShieldMode.PROPOSED_ADAPTIVE_BLUR
+    assert prefix_intent.start_sec == 0.0
+    assert prefix_intent.end_sec == 5.0
+    assert prefix_intent.auto_audit is True

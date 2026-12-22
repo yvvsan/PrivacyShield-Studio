@@ -102,9 +102,9 @@ def create_backend_client(
     transport: Optional[httpx.AsyncBaseTransport] = None,
     timeout: float = 60.0,
 ) -> httpx.AsyncClient:
-    """创建访问后端的异步 HTTP 客户端。"""
+    """创建访问后端的异步 HTTP 客户端（禁用系统代理避免本地回环被劫持）。"""
 
-    return httpx.AsyncClient(transport=transport, timeout=timeout)
+    return httpx.AsyncClient(transport=transport, timeout=timeout, trust_env=False)
 
 
 def _url(path: str) -> str:

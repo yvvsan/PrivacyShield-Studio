@@ -112,7 +112,7 @@ async function uploadVideos(files) {
     const form = new FormData();
     form.append('file', file);
     try {
-      const video = await api.postForm(API_ROUTES.upload_video, form);
+      const video = await api.postForm(API_ROUTES.upload_video, form, { timeout: 120000 });
       if (video && video.video_id) {
         state.videos = [video, ...state.videos.filter((v) => v.video_id !== video.video_id)];
         state.currentVideoId = video.video_id;
@@ -545,10 +545,14 @@ function renderJobs() {
       toast('已加载脱敏后画面', 'success', 2200);
     });
     el.querySelector('[data-action="audit"]').addEventListener('click', safeRun(async () => {
-      const report = await api.post(API_ROUTES.run_audit, {
-        job_id: job.job_id,
-        simulate_reencode_crf: Number($('audit-crf').value),
-      });
+      const report = await api.post(
+        API_ROUTES.run_audit,
+        {
+          job_id: job.job_id,
+          simulate_reencode_crf: Number($('audit-crf').value),
+        },
+        { timeout: 180000 },
+      );
       if (report?.audit_id) {
         state.activeAuditId = report.audit_id;
         renderAudit(report);
@@ -661,7 +665,7 @@ async function runAgent(execute) {
     execute,
   };
   try {
-    const resp = await api.post(API_ROUTES.agent_run, payload);
+    const resp = await api.post(API_ROUTES.agent_run, payload, { timeout: 300000 });
     renderAgentResult(resp);
     if (resp?.job_id) {
       state.activeJobId = resp.job_id;

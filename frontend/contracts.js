@@ -92,7 +92,7 @@ export function mediaUrl(path) {
     return path;
   }
   const normalized = String(path).replace(/\\/g, '/').replace(/^\/+/, '');
-  const storageMatch = normalized.match(/(?:^|\/)storage\/(uploads|outputs|audits|whitelists)\/(.+)$/);
+  const storageMatch = normalized.match(/(?:^|\/)(uploads|outputs|audits|whitelists)\/(.+)$/);
   if (storageMatch) {
     return `/media/${storageMatch[1]}/${storageMatch[2]}`;
   }
