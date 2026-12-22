@@ -6,11 +6,12 @@ const $ = (id) => document.getElementById(id);
 export class DualViewer {
   constructor() {
     this.originalVideo = document.createElement('video');
+    this.originalVideo.className = 'sr-video';
     this.originalVideo.playsInline = true;
     this.originalVideo.muted = true;
     this.originalVideo.preload = 'auto';
     this.originalHost = $('original-host');
-    this.originalHost.insertBefore(this.originalVideo, this.originalHost.firstChild);
+    document.body.appendChild(this.originalVideo);
 
     this.originalCanvas = $('original-canvas');
     this.originalCtx = this.originalCanvas.getContext('2d');
@@ -43,16 +44,23 @@ export class DualViewer {
       this.emitTimeUpdate();
     });
 
-    this.originalVideo.addEventListener('play', () => { state.playback.playing = true; });
-    this.originalVideo.addEventListener('pause', () => { state.playback.playing = false; });
-    this.originalVideo.addEventListener('ended', () => { state.playback.playing = false; });
+    this.originalVideo.addEventListener('play', () => { state.playback.playing = true; this.syncShieldedTime(false); });
+    this.originalVideo.addEventListener('pause', () => { state.playback.playing = false; this.shieldedVideo.pause(); });
+    this.originalVideo.addEventListener('ended', () => { state.playback.playing = false; this.shieldedVideo.pause(); });
     this.originalVideo.addEventListener('timeupdate', () => this.emitTimeUpdate());
-    this.originalVideo.addEventListener('seeked', () => this.syncShieldedTime());
+    this.originalVideo.addEventListener('seeked', () => this.syncShieldedTime(true));
 
     this.shieldedVideo.addEventListener('loadedmetadata', () => {
       $('shielded-placeholder').hidden = true;
+      const sd = this.shieldedVideo.duration;
+      if (Number.isFinite(sd) && sd > 0 && (this.originalVideo.currentTime || 0) > sd) {
+        // 加载了片段脱敏结果且当前进度超出区间时，自动回到起点便于直接对比
+        this.originalVideo.currentTime = 0;
+      }
       this.syncSizes();
+      this.syncShieldedTime(true);
     });
+    window.addEventListener('resize', () => this.syncSizes());
 
     this.bboxOverlay.addEventListener('pointerdown', (e) => this.onBboxDown(e));
     this.bboxOverlay.addEventListener('pointermove', (e) => this.onBboxMove(e));
@@ -85,14 +93,20 @@ export class DualViewer {
 
   syncSizes() {
     const rect = this.originalHost.getBoundingClientRect();
-    const vw = this.originalVideo.videoWidth || rect.width || 640;
-    const vh = this.originalVideo.videoHeight || rect.height || 360;
-    const scale = Math.min((rect.width || vw) / vw, (rect.height || vh) / vh) || 1;
+    const hostW = rect.width || 640;
+    const hostH = rect.height || 360;
+    const vw = this.originalVideo.videoWidth || hostW;
+    const vh = this.originalVideo.videoHeight || hostH;
+    const scale = Math.min(hostW / vw, hostH / vh) || 1;
     const w = Math.max(1, Math.round(vw * scale));
     const h = Math.max(1, Math.round(vh * scale));
     for (const canvas of [this.originalCanvas, this.bboxCanvas, this.sliderAfterCanvas]) {
-      canvas.width = w;
-      canvas.height = h;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
     }
     this.renderBboxes();
   }
@@ -168,12 +182,34 @@ export class DualViewer {
     this.syncShieldedTime();
   }
 
-  syncShieldedTime() {
+  syncShieldedTime(forceSeek = false) {
     if (!state.shieldedVideoUrl) return;
+    const sd = this.shieldedVideo.duration;
+    if (!Number.isFinite(sd) || sd <= 0) return;
+
     const t = this.originalVideo.currentTime || 0;
-    if (Math.abs(this.shieldedVideo.currentTime - t) > 0.08) {
+    const inRange = t < sd - 0.04;
+
+    if (!inRange) {
+      // 超出脱敏片段时长时稳稳停在末尾帧，绝不调用 play() 触发重头闪回
+      if (!this.shieldedVideo.paused) {
+        this.shieldedVideo.pause();
+      }
+      const tail = Math.max(0, sd - 0.04);
+      if (Math.abs((this.shieldedVideo.currentTime || 0) - tail) > 0.15) {
+        try { this.shieldedVideo.currentTime = tail; } catch { /* 忽略 */ }
+      }
+      $('shielded-badge').textContent = `片段截至 ${formatTime(sd)}`;
+      return;
+    }
+
+    $('shielded-badge').textContent = '脱敏结果';
+    const drift = Math.abs((this.shieldedVideo.currentTime || 0) - t);
+    const threshold = forceSeek || !state.playback.playing ? 0.04 : 0.30;
+    if (drift > threshold) {
       try { this.shieldedVideo.currentTime = t; } catch { /* 元数据尚未就绪 */ }
     }
+    this.shieldedVideo.playbackRate = state.playback.rate || 1;
     if (state.playback.playing && this.shieldedVideo.paused) {
       this.shieldedVideo.play().catch(() => {});
     } else if (!state.playback.playing && !this.shieldedVideo.paused) {
@@ -186,7 +222,14 @@ export class DualViewer {
     if (this.originalVideo.paused) {
       try {
         await this.originalVideo.play();
-        if (state.shieldedVideoUrl) await this.shieldedVideo.play().catch(() => {});
+        if (state.shieldedVideoUrl) {
+          const sd = this.shieldedVideo.duration;
+          const t = this.originalVideo.currentTime || 0;
+          if (Number.isFinite(sd) && sd > 0 && t < sd - 0.04) {
+            this.shieldedVideo.playbackRate = state.playback.rate || 1;
+            await this.shieldedVideo.play().catch(() => {});
+          }
+        }
       } catch {
         state.playback.playing = false;
       }
@@ -203,7 +246,7 @@ export class DualViewer {
     const fps = state.playback.fps || 25;
     const next = Math.max(0, Math.min(state.playback.duration || 0, (this.originalVideo.currentTime || 0) + delta / fps));
     this.originalVideo.currentTime = next;
-    this.shieldedVideo.currentTime = next;
+    this.syncShieldedTime(true);
     this.emitTimeUpdate();
   }
 
@@ -212,9 +255,7 @@ export class DualViewer {
     const clamped = Math.min(1, Math.max(0, ratio));
     const next = clamped * state.playback.duration;
     this.originalVideo.currentTime = next;
-    if (state.shieldedVideoUrl) {
-      try { this.shieldedVideo.currentTime = next; } catch { /* 忽略 */ }
-    }
+    this.syncShieldedTime(true);
     this.emitTimeUpdate();
   }
 

@@ -1,7 +1,7 @@
-import { API_ROUTES, SHIELD_MODES, JOB_STATUS_LABELS, RISK_LEVEL_LABELS, STAGE_LABELS, DEFAULT_AGENT_CHIPS, route, wsUrl, mediaUrl } from './contracts.js';
-import { api, formatNumber, formatPercent, formatTime, escapeHtml, renderMarkdown, cloneOverride } from './api.js';
-import { state } from './state.js';
-import { DualViewer } from './viewer.js';
+import { API_ROUTES, SHIELD_MODES, JOB_STATUS_LABELS, RISK_LEVEL_LABELS, STAGE_LABELS, DEFAULT_AGENT_CHIPS, route, wsUrl, mediaUrl } from './contracts.js?v=2';
+import { api, formatNumber, formatPercent, formatTime, escapeHtml, renderMarkdown, cloneOverride } from './api.js?v=2';
+import { state } from './state.js?v=2';
+import { DualViewer } from './viewer.js?v=2';
 
 const $ = (id) => document.getElementById(id);
 const viewer = new DualViewer();
