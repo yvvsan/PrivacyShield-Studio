@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrivacyShield Studio · 视频隐私脱敏工作台</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.5 20 6v5.5c0 5-3.4 8.7-8 10-4.6-1.3-8-5-8-10V6l8-3.5Z"></path>
+            <path d="M9 12.2l2 2 4-4.2"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">PrivacyShield Studio</span>
+          <span class="brand-sub">视频隐私脱敏工作台</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主导航">
+        <button class="nav-tab is-active" type="button" data-nav="workbench">脱敏工作台</button>
+        <button class="nav-tab" type="button" data-nav="audit">红蓝体检</button>
+        <button class="nav-tab is-coming-soon" type="button" id="phase2-tab">
+          实时摄像头守护
+          <span class="phase-badge">Phase 2</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="engine-status" id="engine-status" title="引擎运行状态">
+          <span class="status-dot status-idle"></span>
+          <span class="status-text">检测引擎状态…</span>
+        </div>
+        <div class="engine-meta" id="engine-meta"></div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- 左栏：资源与白名单 -->
+      <aside class="panel panel-left" id="panel-left">
+        <section class="section">
+          <div class="section-head">
+            <h2 class="section-title">视频素材</h2>
+            <span class="count-chip" id="video-count">0</span>
+          </div>
+          <div class="dropzone" id="video-dropzone" role="button" tabindex="0" aria-label="拖拽或点击上传视频">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"></path>
+              <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path>
+            </svg>
+            <div class="dropzone-title">拖拽视频到此处，或点击选择</div>
+            <div class="dropzone-sub">支持 MP4 / MOV / MKV / AVI</div>
+            <input type="file" id="video-file-input" accept="video/*,.mp4,.mov,.mkv,.avi" hidden>
+          </div>
+          <div class="asset-list" id="video-list">
+            <div class="empty-hint">尚未上传视频</div>
+          </div>
+        </section>
+
+        <section class="section section-grow">
+          <div class="section-head">
+            <h2 class="section-title">主角白名单</h2>
+            <span class="count-chip" id="whitelist-count">0</span>
+          </div>
+          <p class="section-desc">上传 1~3 张正脸参考照，仅保护名单内主角，其余路人按需脱敏。</p>
+          <form id="whitelist-form" class="whitelist-form">
+            <label class="field">
+              <span class="field-label">人物姓名</span>
+              <input type="text" id="whitelist-name" placeholder="例如：本人 / 主播 A" maxlength="40" required>
+            </label>
+            <div class="field">
+              <span class="field-label">正脸参考照（1~3 张）</span>
+              <div class="photo-picker" id="photo-picker" role="button" tabindex="0">
+                <input type="file" id="whitelist-file-input" accept="image/*" multiple hidden>
+                <div class="photo-picker-inner">
+                  <span class="photo-plus">＋</span>
+                  <span id="photo-picker-label">点击选择参考照片</span>
+                </div>
+                <div class="photo-thumbs" id="photo-thumbs"></div>
+              </div>
+            </div>
+            <button class="btn btn-primary btn-full" type="submit" id="whitelist-submit">创建白名单</button>
+          </form>
+          <div class="whitelist-list" id="whitelist-list">
+            <div class="empty-hint">尚无白名单档案</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- 中栏：双画面预览 + 时间轴 + 人工补码 + Agent -->
+      <section class="panel panel-center" id="panel-center">
+        <div class="center-head">
+          <div class="center-title-group">
+            <h2 class="section-title">双画面同步对比</h2>
+            <span class="current-video-name" id="current-video-name">未选择视频</span>
+          </div>
+          <div class="segmented" role="group" aria-label="对比视图切换">
+            <button class="segment is-active" type="button" data-view="split">并排对比</button>
+            <button class="segment" type="button" data-view="slider">滑块叠加</button>
+          </div>
+        </div>
+
+        <div class="viewer-wrap" id="viewer-wrap">
+          <div class="compare-stage view-split" id="compare-stage">
+            <div class="video-pane pane-original" id="pane-original">
+              <div class="pane-label">原视频</div>
+              <div class="canvas-host" id="original-host">
+                <canvas id="original-canvas"></canvas>
+                <canvas id="bbox-canvas" class="bbox-overlay"></canvas>
+                <div class="canvas-placeholder" id="original-placeholder">上传或选择视频后显示原画面</div>
+              </div>
+            </div>
+            <div class="video-pane pane-shielded" id="pane-shielded">
+              <div class="pane-label">脱敏后 <span class="pane-badge" id="shielded-badge">等待任务</span></div>
+              <div class="canvas-host" id="shielded-host">
+                <video id="shielded-video" playsinline muted preload="metadata"></video>
+                <div class="canvas-placeholder" id="shielded-placeholder">提交脱敏任务后显示结果</div>
+              </div>
+            </div>
+            <div class="slider-overlay-pane" id="slider-overlay-pane">
+              <canvas id="slider-after-canvas"></canvas>
+              <div class="slider-divider" id="slider-divider">
+                <span class="slider-handle" aria-hidden="true">⇄</span>
+              </div>
+            </div>
+          </div>
+          <div class="viewer-hint" id="viewer-hint">在原视频画面上按住鼠标拖拽，可框选人工补码区域</div>
+        </div>
+
+        <div class="transport">
+          <div class="transport-buttons">
+            <button class="icon-btn" type="button" id="play-toggle" title="播放 / 暂停" disabled>▶</button>
+            <button class="icon-btn" type="button" id="step-back" title="后退一帧" disabled>◀|</button>
+            <button class="icon-btn" type="button" id="step-forward" title="前进一帧" disabled>|▶</button>
+            <span class="time-readout" id="time-readout">00:00 / 00:00</span>
+            <span class="frame-readout" id="frame-readout">帧 0 / 0</span>
+          </div>
+          <div class="transport-controls">
+            <label class="speed-control">
+              <span>倍速</span>
+              <select id="playback-rate">
+                <option value="0.25">0.25×</option>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+              </select>
+            </label>
+            <label class="override-mode-control">
+              <span>框选动作</span>
+              <select id="override-action">
+                <option value="force_mask">强制补码</option>
+                <option value="force_unmask">解除遮挡</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="timeline-block">
+          <div class="timeline-head">
+            <span class="mini-title">时间轴与人工补码区间</span>
+            <span class="timeline-hint" id="timeline-hint">先在原画面框选区域</span>
+            <button class="btn btn-text btn-sm" type="button" id="clear-pending-bbox" hidden>清除框选</button>
+          </div>
+          <div class="timeline-track" id="timeline-track" role="slider" tabindex="0" aria-label="播放进度">
+            <div class="timeline-ruler" id="timeline-ruler"></div>
+            <div class="timeline-bar" id="timeline-bar">
+              <div class="timeline-fill" id="timeline-fill"></div>
+              <div class="timeline-markers" id="timeline-markers"></div>
+              <div class="timeline-cursor" id="timeline-cursor"></div>
+            </div>
+          </div>
+          <div class="override-editor" id="override-editor" hidden>
+            <div class="override-editor-head">
+              <span id="override-bbox-label">框选区域</span>
+              <button class="btn btn-text btn-sm" type="button" id="override-cancel">取消</button>
+            </div>
+            <div class="override-editor-grid">
+              <label class="field-inline"><span>起始帧</span><input type="number" id="override-start-frame" min="0" step="1"></label>
+              <label class="field-inline"><span>结束帧</span><input type="number" id="override-end-frame" min="0" step="1"></label>
+              <label class="field-inline field-inline-wide"><span>备注</span><input type="text" id="override-note" placeholder="例如：左下角路人补码" maxlength="80"></label>
+              <button class="btn btn-primary btn-sm" type="button" id="override-add">加入补码列表</button>
+            </div>
+          </div>
+          <div class="override-list" id="override-list">
+            <div class="empty-hint compact">暂无人工补码覆盖项</div>
+          </div>
+        </div>
+
+        <div class="agent-block">
+          <div class="agent-head">
+            <span class="mini-title">自然语言 Agent 指令</span>
+            <span class="agent-sub">一句话完成规划、脱敏与红蓝体检</span>
+          </div>
+          <div class="agent-chips" id="agent-chips"></div>
+          <div class="agent-input-row">
+            <textarea id="agent-instruction" rows="2" placeholder="例如：仅保留白名单里的我，对 0:05 到 0:20 的路人使用抗压缩频域打码，按 CRF 30 做微信压缩体检"></textarea>
+            <div class="agent-actions">
+              <button class="btn btn-secondary" type="button" id="agent-plan-btn">生成计划预览</button>
+              <button class="btn btn-primary" type="button" id="agent-exec-btn">一键执行</button>
+            </div>
+          </div>
+          <div class="agent-result" id="agent-result" hidden></div>
+        </div>
+      </section>
+
+      <!-- 右栏：算法参数、任务监控、体检看板 -->
+      <aside class="panel panel-right" id="panel-right">
+        <section class="section">
+          <div class="section-head">
+            <h2 class="section-title">脱敏参数</h2>
+          </div>
+          <form id="job-form" class="job-form">
+            <label class="field">
+              <span class="field-label">算法模式</span>
+              <select id="shield-mode"></select>
+              <span class="field-hint" id="mode-hint"></span>
+            </label>
+            <div class="field-grid-2">
+              <label class="field"><span class="field-label">起始时间（秒）</span><input type="number" id="start-sec" min="0" step="0.1" placeholder="全部"></label>
+              <label class="field"><span class="field-label">结束时间（秒）</span><input type="number" id="end-sec" min="0" step="0.1" placeholder="全部"></label>
+            </div>
+            <div class="switch-row">
+              <label class="switch"><input type="checkbox" id="draw-debug"><span class="switch-track"></span><span>绘制调试框</span></label>
+              <label class="switch"><input type="checkbox" id="auto-audit" checked><span class="switch-track"></span><span>自动红蓝体检</span></label>
+            </div>
+            <label class="field">
+              <span class="field-label">模拟二次压缩 CRF <strong id="audit-crf-value">28</strong></span>
+              <input type="range" id="audit-crf" min="18" max="40" step="1" value="28">
+              <span class="field-hint">数值越小画质越高、压缩越轻；微信分享常见 CRF 26~32。</span>
+            </label>
+            <button class="btn btn-primary btn-full" type="submit" id="submit-job-btn">提交脱敏任务</button>
+          </form>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2 class="section-title">任务监控</h2>
+            <span class="count-chip" id="job-count">0</span>
+          </div>
+          <div class="monitor-card" id="monitor-card">
+            <div class="monitor-head">
+              <span class="mini-title" id="monitor-title">暂无进行中的任务</span>
+              <span class="status-pill" id="monitor-status">空闲</span>
+            </div>
+            <div class="progress-track"><div class="progress-fill" id="monitor-progress"></div></div>
+            <div class="monitor-meta" id="monitor-meta">提交任务后实时显示阶段、进度与 FPS</div>
+            <div class="log-stream" id="log-stream"></div>
+          </div>
+          <div class="job-list" id="job-list">
+            <div class="empty-hint">暂无任务记录</div>
+          </div>
+        </section>
+
+        <section class="section section-grow">
+          <div class="section-head">
+            <h2 class="section-title">红蓝安全体检看板</h2>
+            <button class="btn btn-text btn-sm" type="button" id="audit-refresh-btn" hidden>刷新报告</button>
+          </div>
+          <div class="audit-empty" id="audit-empty">完成脱敏或点击任务记录中的「体检」后，在此展示红蓝攻防评估结果。</div>
+          <div class="audit-dashboard" id="audit-dashboard" hidden>
+            <div class="audit-hero" id="audit-hero">
+              <span class="audit-level" id="audit-level">PASS</span>
+              <div class="audit-hero-text">
+                <div class="audit-hero-title" id="audit-hero-title">安全通过</div>
+                <div class="audit-hero-sub" id="audit-hero-sub"></div>
+              </div>
+            </div>
+            <div class="metric-grid">
+              <div class="metric-card metric-danger">
+                <span class="metric-label">直接重识别攻击率</span>
+                <strong class="metric-value" id="metric-reid">—</strong>
+                <span class="metric-target">目标 ≤ 5%</span>
+              </div>
+              <div class="metric-card metric-danger">
+                <span class="metric-label">二次压缩残余重识别率</span>
+                <strong class="metric-value" id="metric-reencode-reid">—</strong>
+                <span class="metric-target" id="metric-reencode-crf">CRF 28</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">平均 PSNR (dB)</span>
+                <strong class="metric-value" id="metric-psnr">—</strong>
+                <span class="metric-target">画质保真</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">平均 SSIM</span>
+                <strong class="metric-value" id="metric-ssim">—</strong>
+                <span class="metric-target">结构相似</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">二次压缩 PSNR</span>
+                <strong class="metric-value" id="metric-reencode-psnr">—</strong>
+                <span class="metric-target">抗压缩画质</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">疑似泄露帧数</span>
+                <strong class="metric-value" id="metric-leak">—</strong>
+                <span class="metric-target" id="metric-sampled">抽检 — 帧</span>
+              </div>
+            </div>
+            <div class="audit-summary" id="audit-summary"></div>
+            <div class="risk-gallery-block">
+              <div class="mini-title">风险帧截图画廊 <span id="risk-count" class="count-chip">0</span></div>
+              <div class="risk-gallery" id="risk-gallery">
+                <div class="empty-hint compact">未检出风险帧</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+    <div class="modal-backdrop" id="snapshot-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="snapshot-title">
+        <div class="modal-head">
+          <div>
+            <h3 id="snapshot-title">风险帧详情</h3>
+            <div class="modal-sub" id="snapshot-sub"></div>
+          </div>
+          <button class="icon-btn" type="button" id="snapshot-close" title="关闭">✕</button>
+        </div>
+        <div class="modal-body" id="snapshot-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
