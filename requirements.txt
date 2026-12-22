@@ -1,0 +1,22 @@
+# Core API & Async Server
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+python-multipart>=0.0.12
+websockets>=13.0
+httpx>=0.27.0
+aiosqlite>=0.20.0
+
+# Agent & MCP Server
+openai>=1.55.0
+mcp>=1.2.0
+
+# Vision / Video bridge (shares environment with video-privacy-shield)
+numpy>=1.26.0
+opencv-python>=4.9.0
+pyyaml>=6.0.1
+imageio-ffmpeg>=0.5.1
+
+# Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
