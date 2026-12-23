@@ -40,11 +40,11 @@ PrivacyShield Studio 面向真实短视频创作、Vlog 拍摄与隐私合规交
 - **双模式引擎无缝适配（`backend/engine_adapter.py`）**
   支持对接外部真实毕设 ONNX / CUDA 推理引擎（通过 `VPS_CORE_ROOT` 指定路径，零耦合只读复用），同时内置无 GPU 依赖的确定性 Mock 降级引擎（`PSS_MOCK_ENGINE=1`），开箱即可在任意机器完成全链路体验与自动化测试。
 - **异步 GPU 串行调度与断点自愈（`backend/worker.py`）**
-  基于单一 `asyncio` 消费者串行执行推理任务避免显存并发 OOM，支持 WebSocket (`/ws/jobs/{job_id}`) 实时进度推送、SQLite 任务与报告持久化，以及服务重启时自动回收中断的僵尸任务并清理临时视频文件；脱敏输出自动经 H.264 封装确保浏览器直播流畅。
+  基于单一 `asyncio` 消费者与全局 `GPU_INFERENCE_LOCK` 互斥锁协调离线任务与实时流共享 12GB 显存，避免并发 OOM；支持 1MB 分块流式上传、WebSocket (`/ws/jobs/{job_id}`) 实时进度推送、SQLite WAL 持久化、重启僵尸任务回收及 FFmpeg 单次 H.264 封装保留原视频音轨。
 - **内置红蓝隐私安全体检引擎（`backend/auditor.py`）**
-  自动抽帧评估 PSNR / SSIM 画质保真度，调用独立 ArcFace (`insightface / buffalo_l`) 执行重识别攻击测试，并内置 `ffmpeg` H.264 二次压缩（可配 CRF 18–40，默认 CRF 28 模拟微信/抖音传输压缩）复测残余泄露风险，自动截取风险帧三联对照图并生成中文 Markdown 报告。
+  自动按 `start_sec` 帧级对齐抽帧评估 PSNR / SSIM 画质保真度，调用独立 ArcFace (`insightface / buffalo_l`) 结合多脸白名单双向剔除执行重识别攻击测试，并内置 `ffmpeg` H.264 二次压缩（可配 CRF 18–40，默认 CRF 28 模拟微信/抖音传输压缩）复测残余泄露风险，自动截取风险帧三联对照图并生成中文 Markdown 报告。
 - **自然语言编排 Agent 与标准 MCP Server（`agent/`）**
-  支持对接本地或云端 OpenAI 兼容大模型（默认兼容本地 Qwen4 / DeepSeek 等），不可达时自动降级为确定性中文规则解析器（支持算法模式、白名单、紧凑中文时间区间如「前 5 秒」「0 到 3 秒」、CRF 与规划预览检测）；内置标准 stdio MCP Server，对外暴露 4 个工具供外部 Agent 编排调用。
+  支持对接本地或云端 OpenAI 兼容大模型（默认兼容本地 Qwen4 / DeepSeek 且强制直连防代理劫持），不可达时自动降级为含肯定/否定语义的确定性中文规则解析器，经进程内 `ASGITransport` 零端口硬编码调用后端接口；内置标准 stdio MCP Server，对外暴露 4 个工具供外部 Agent 编排调用。
 - **零构建依赖浅色桌面工作台（`frontend/`）**
   原生 ES Modules + HTML5 Canvas / Video 实现，无需 `npm build` 即可由 FastAPI 直接托管；支持并排/滑块双视图同步播放、逐帧步进、画面拖拽框选人工补码（`force_mask` / `force_unmask`）、红蓝审计报告可视化与实时摄像头守护控制台。
 - **低延迟实时摄像头与虚拟摄像头守护（`realtime/`）**
@@ -63,8 +63,11 @@ PrivacyShield Studio 面向真实短视频创作、Vlog 拍摄与隐私合规交
 | `0:00 ~ 0:20` | 240 帧 | 20.9 s | 32.46 dB | 0.9650 | 0.00% | 0.00% | 0 / 24 | PASS |
 | 整片 `0:00 ~ 2:23` | 1719 帧 | 135.2 s (12.7 FPS) | 34.97 dB | 0.9699 | 1.74% | 1.74% | 3 / 172 | PASS |
 
-- **实时摄像头守护（Phase 2）实测**：同机 `RTX 4070` 真实引擎下以 `female_and_male.mp4` 作为模拟摄像头流、`proposed_freq_scramble` 模式运行，稳态推流 **10.6 ~ 10.7 FPS**，采集到 JPEG 编码端到端延迟 **72.7 ~ 75.1 ms**，冷启动阶段通过有界队列丢弃旧帧保持低延迟不积压，运行中热切换算法模式与白名单无断流。
-- 自动化单元测试覆盖后端 REST API、WebSocket 进度推送、时间段裁剪、人工补码像素级核验、僵尸任务回收、Agent 自然语言解析与降级、MCP 工具注册以及 Phase 2 实时帧管线与 MJPEG 流全链路共 **25 项用例全部通过**。
+- **实时摄像头守护（Phase 2）与推理提速实测**：在同机 `RTX 4070 (12GB)` 真实 ONNX-CUDA 引擎上，经零前瞻直出（`lookahead_window=0`）、无白名单跳过特征重计算与批量躯干外观提取优化后：
+  - **离线热态整片推理**（无白名单）：稳态吞吐达 **29.59 FPS**（完整音轨直通封装）。
+  - **30fps 实时流守护（无白名单）**：以 `MOT17-09`（960×540, 30 FPS）模拟实时流，`proposed_freq_scramble` 模式下稳态推流 **21.38 FPS**、端到端采集至编码延迟 **36.65 ms**；在 12 FPS 原速演示源（`female_and_male.mp4`）下受源帧率封顶稳态 **10.6–10.74 FPS**。
+  - **密集人群带白名单实时流**（MOT17 单帧 15–20 人）：批量 MobileNetV3 外观提取将稳态速度由 `7.36 FPS` 提升至 **12.36 FPS（+68%）**，端到端延迟由 `212 ms` 降至 **150 ms**，运行中热切换算法模式与白名单无断流。
+- 自动化单元测试覆盖后端 REST API、WebSocket 进度推送、时间段 `start_sec` 帧级对齐与音轨保留、人工补码像素级核验、多脸白名单双向剔除审计、僵尸任务回收、Agent 否定语义降级、MCP 参数契约以及 Phase 2 零前瞻实时帧管线全链路共 **31 项用例全部通过**。
 
 ---
 
@@ -97,7 +100,7 @@ PrivacyShield-Studio/
 │   ├── stream_guard.py       # 有界队列采集 + 实时推理/热切换 + 可选 pyvirtualcam 推流
 │   ├── router.py             # /api/realtime/{start,stop,config,status,feed} 控制与 MJPEG 路由
 │   └── schemas.py            # Phase 2 实时守护请求与状态监控模型
-├── tests/                    # 25 项前后端、Agent 与实时守护自动化单元测试
+├── tests/                    # 31 项前后端、Agent 与实时守护自动化单元测试
 └── docs/orca/                # 多 Agent 并行开发分路施工单与合流验收手册
 ```
 
