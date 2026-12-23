@@ -430,3 +430,22 @@ def test_fallback_safe_audit_does_not_trigger_all_mask_and_parses_compact_time_r
     assert prefix_intent.start_sec == 0.0
     assert prefix_intent.end_sec == 5.0
     assert prefix_intent.auto_audit is True
+
+
+def test_fallback_negations_for_whitelist_and_all_mask() -> None:
+    intent1 = fallback_parse("不要全员打码，用自适应模糊处理，且不用白名单")
+    assert intent1.mode == ShieldMode.PROPOSED_ADAPTIVE_BLUR
+    assert intent1.use_whitelist is False
+
+    intent2 = fallback_parse("别启用白名单，别全员打码，直接抗压缩频域扰动")
+    assert intent2.mode == ShieldMode.PROPOSED_FREQ_SCRAMBLE
+    assert intent2.use_whitelist is False
+
+
+def test_mcp_shield_tool_exposes_crf_and_debug_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    _disable_llm(monkeypatch)
+    tools = asyncio.run(mcp_server.server.list_tools())
+    tool_map = {tool.name: tool for tool in tools}
+    props = tool_map["run_video_privacy_shield"].input_schema.get("properties", {})
+    assert "audit_crf" in props
+    assert "draw_debug" in props

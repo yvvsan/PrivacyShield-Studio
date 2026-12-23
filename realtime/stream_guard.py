@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import queue
 import threading
@@ -15,12 +16,13 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Deque, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
 from backend.engine_adapter import (
+    GPU_INFERENCE_LOCK,
     engine_mode_name,
     import_core_pipeline,
     resolve_config_path,
@@ -412,8 +414,18 @@ class RealtimeStreamGuard:
             with self._frame_cond:
                 self._frame_cond.notify_all()
 
+    @staticmethod
+    def _configure_realtime_tracker(tracker: Any) -> None:
+        """实时模式下关闭多帧前瞻缓冲实现 0 帧直出，同时保留双线索接管、速度自适应膨胀与迟滞维持。"""
+        if hasattr(tracker, "lookahead_window"):
+            tracker.lookahead_window = 0
+        if hasattr(tracker, "enable_backward_backfill"):
+            tracker.enable_backward_backfill = False
+        if hasattr(tracker, "enable_gap_interpolation"):
+            tracker.enable_gap_interpolation = False
+
     def _init_real_pipeline(self, mode: ShieldMode, whitelist_images: List[str]) -> Optional[Any]:
-        """在 real 模式下复用毕设 VideoPrivacyPipeline。"""
+        """在 real 模式下复用毕设 VideoPrivacyPipeline（零前瞻低延迟配置）。"""
         PipelineCls, load_config = import_core_pipeline()
         core_root = resolve_core_root()
         cfg_path = resolve_config_path(core_root)
@@ -429,8 +441,10 @@ class RealtimeStreamGuard:
                     if resolved_weight.exists():
                         det_cfg[key] = str(resolved_weight)
         pipeline = PipelineCls(cfg, mode=mode.value, use_deep_reid=True)
-        if whitelist_images:
-            pipeline.register_whitelist_images(whitelist_images)
+        self._configure_realtime_tracker(pipeline.tracker)
+        pipeline.register_whitelist_images(
+            whitelist_images if mode != ShieldMode.BASELINE_ALL_MASK else []
+        )
         return pipeline
 
     def _maybe_open_virtual_cam(self, width: int, height: int, fps: float) -> Optional[Any]:
@@ -464,6 +478,8 @@ class RealtimeStreamGuard:
         applied_mode = self._mode
         applied_whitelist: List[str] = []
         mock_mode = should_use_mock()
+        detect_supports_need_id = False
+        frame_capture_times: Dict[int, float] = {}
 
         try:
             while not self._stop_event.is_set():
@@ -480,6 +496,7 @@ class RealtimeStreamGuard:
                     jpeg_quality = self._jpeg_quality
                     target_fps = self._target_fps
 
+                out_captured_at = captured_at
                 if mock_mode:
                     rendered, masked = _mock_apply_shield(
                         frame, cur_mode, frame_idx, bool(cur_wl), cur_debug
@@ -488,6 +505,11 @@ class RealtimeStreamGuard:
                 else:
                     if pipeline is None:
                         pipeline = self._init_real_pipeline(cur_mode, cur_wl)
+                        try:
+                            sig = inspect.signature(pipeline.detector.detect_frame)
+                            detect_supports_need_id = "need_identity" in sig.parameters
+                        except Exception:
+                            detect_supports_need_id = False
                         applied_mode = cur_mode
                         applied_whitelist = list(cur_wl)
                         last_cfg_ver = cfg_ver
@@ -495,26 +517,48 @@ class RealtimeStreamGuard:
                         if cur_mode != applied_mode:
                             pipeline.mode = cur_mode.value
                             pipeline.tracker = pipeline._build_tracker_for_mode(cur_mode.value)
+                            self._configure_realtime_tracker(pipeline.tracker)
                             pipeline.tracker.reset()
-                            if cur_mode != ShieldMode.BASELINE_ALL_MASK and cur_wl:
-                                pipeline.register_whitelist_images(cur_wl)
+                            pipeline.register_whitelist_images(
+                                cur_wl if cur_mode != ShieldMode.BASELINE_ALL_MASK else []
+                            )
+                            frame_capture_times.clear()
                             applied_mode = cur_mode
                             applied_whitelist = list(cur_wl)
                         elif cur_wl != applied_whitelist:
-                            pipeline.register_whitelist_images(cur_wl)
+                            pipeline.register_whitelist_images(
+                                cur_wl if cur_mode != ShieldMode.BASELINE_ALL_MASK else []
+                            )
                             applied_whitelist = list(cur_wl)
                         last_cfg_ver = cfg_ver
 
+                    frame_capture_times[frame_idx] = captured_at
+                    if len(frame_capture_times) > 64:
+                        oldest_key = next(iter(frame_capture_times))
+                        frame_capture_times.pop(oldest_key, None)
+
                     shield_mode = pipeline._shield_mode_for_pipeline()
-                    extract_app = cur_mode not in (
+                    has_active_wl = bool(cur_wl) and cur_mode != ShieldMode.BASELINE_ALL_MASK
+                    extract_app = has_active_wl and cur_mode not in (
                         ShieldMode.BASELINE_FRAME_FIXED,
                         ShieldMode.BASELINE_ALL_MASK,
                     )
-                    dets = pipeline.detector.detect_frame(frame, extract_appearance=extract_app)
+                    with GPU_INFERENCE_LOCK:
+                        if detect_supports_need_id:
+                            dets = pipeline.detector.detect_frame(
+                                frame,
+                                extract_appearance=extract_app,
+                                need_identity=has_active_wl,
+                            )
+                        else:
+                            dets = pipeline.detector.detect_frame(
+                                frame, extract_appearance=extract_app
+                            )
                     ready_packets = pipeline.tracker.push_frame(frame_idx, frame, dets)
                     if not ready_packets:
                         continue
                     pkt = ready_packets[-1]
+                    out_captured_at = frame_capture_times.pop(pkt.frame_idx, captured_at)
                     tasks = list(pkt.mask_tasks.values())
                     rendered, out_tasks = pipeline.shield.render_frame(
                         pkt.frame_bgr, tasks, override_mode=shield_mode, draw_debug=cur_debug
@@ -547,7 +591,7 @@ class RealtimeStreamGuard:
                     continue
 
                 now = time.perf_counter()
-                latency_ms = max(0.0, (now - captured_at) * 1000.0)
+                latency_ms = max(0.0, (now - out_captured_at) * 1000.0)
                 self._timestamps.append(now)
                 if len(self._timestamps) >= 2:
                     span = max(self._timestamps[-1] - self._timestamps[0], 1e-6)

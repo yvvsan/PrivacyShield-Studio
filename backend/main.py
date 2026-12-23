@@ -29,12 +29,13 @@ from shared.contracts import (
     PrivacyAuditRequest,
     ShieldJobRequest,
     ShieldJobResult,
+    ShieldMode,
     VideoAsset,
     WhitelistProfile,
 )
 
 from backend.auditor import run_audit
-from backend.engine_adapter import engine_health_info
+from backend.engine_adapter import GPU_INFERENCE_LOCK, engine_health_info
 from backend.paths import (
     REPO_ROOT,
     audits_dir,
@@ -143,10 +144,28 @@ def create_app() -> FastAPI:
         filename = _safe_filename(upload.filename, "video.mp4")
         video_id = uuid.uuid4().hex[:12]
         dest = uploads_dir() / f"{video_id}_{filename}"
-        content = await upload.read()
-        if not content:
+        total_bytes = 0
+        chunk_size = 1024 * 1024
+        try:
+            with open(dest, "wb") as f_out:
+                while True:
+                    chunk = await upload.read(chunk_size)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    f_out.write(chunk)
+        except Exception:
+            try:
+                dest.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+        if total_bytes <= 0:
+            try:
+                dest.unlink(missing_ok=True)
+            except Exception:
+                pass
             raise HTTPException(status_code=400, detail="上传的视频内容为空")
-        dest.write_bytes(content)
         try:
             width, height, fps, total_frames, duration = _read_video_metadata(dest)
         except Exception as exc:
@@ -335,6 +354,9 @@ def create_app() -> FastAPI:
         shielded_path: Optional[str] = request.shielded_video_path
         job_id = request.job_id
 
+        start_sec: Optional[float] = None
+        whitelist_images: List[str] = []
+
         if job_id:
             job = store.get_job(job_id)
             if job is None:
@@ -345,6 +367,16 @@ def create_app() -> FastAPI:
                     original_path = video.file_path
             if not shielded_path:
                 shielded_path = job.output_video_path
+            job_req = store.get_job_request(job_id)
+            if job_req is not None:
+                start_sec = job_req.start_sec
+                if (
+                    job_req.whitelist_profile_id
+                    and job_req.mode != ShieldMode.BASELINE_ALL_MASK
+                ):
+                    profile = store.get_whitelist(job_req.whitelist_profile_id)
+                    if profile is not None:
+                        whitelist_images = list(profile.image_paths)
 
         if not original_path or not shielded_path:
             raise HTTPException(
@@ -357,17 +389,22 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=f"脱敏视频不存在: {shielded_path}")
 
         audit_id = uuid.uuid4().hex[:12]
-        audit_call = functools.partial(
-            run_audit,
-            original_path=original_path,
-            shielded_path=shielded_path,
-            simulate_reencode_crf=request.simulate_reencode_crf,
-            sample_stride=request.sample_stride,
-            reid_thresh=request.reid_thresh,
-            job_id=job_id,
-            audit_id=audit_id,
-        )
-        report = await asyncio.to_thread(audit_call)
+
+        def _locked_manual_audit() -> PrivacyAuditReport:
+            with GPU_INFERENCE_LOCK:
+                return run_audit(
+                    original_path=original_path,
+                    shielded_path=shielded_path,
+                    simulate_reencode_crf=request.simulate_reencode_crf,
+                    sample_stride=request.sample_stride,
+                    reid_thresh=request.reid_thresh,
+                    job_id=job_id,
+                    audit_id=audit_id,
+                    start_sec=start_sec,
+                    whitelist_images=whitelist_images,
+                )
+
+        report = await asyncio.to_thread(_locked_manual_audit)
         store.save_audit(report)
         if job_id:
             job = store.get_job(job_id)

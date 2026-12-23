@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 import uuid
@@ -28,6 +29,22 @@ _REID_MODEL = None
 _REID_MODEL_FAILED = False
 
 
+def _inject_cuda_dlls() -> None:
+    try:
+        import torch  # type: ignore
+
+        torch_lib = Path(torch.__file__).resolve().parent / "lib"
+        if torch_lib.exists():
+            lib_str = str(torch_lib)
+            path_entries = os.environ.get("PATH", "").split(os.pathsep)
+            if lib_str not in path_entries:
+                os.environ["PATH"] = lib_str + os.pathsep + os.environ.get("PATH", "")
+                if hasattr(os, "add_dll_directory"):
+                    os.add_dll_directory(lib_str)
+    except Exception:
+        pass
+
+
 def _load_face_analysis() -> Optional[object]:
     """惰性加载 insightface 的 buffalo_l 重识别模型（仅真实模式尝试）。"""
     global _REID_MODEL, _REID_MODEL_FAILED
@@ -36,10 +53,21 @@ def _load_face_analysis() -> Optional[object]:
     if _REID_MODEL_FAILED:
         return None
     try:
+        _inject_cuda_dlls()
         from insightface.app import FaceAnalysis  # type: ignore
 
-        app = FaceAnalysis(name="buffalo_l")
-        app.prepare(ctx_id=0 if _cuda_ok() else -1, det_size=(640, 640))
+        use_cuda = _cuda_ok()
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if use_cuda
+            else ["CPUExecutionProvider"]
+        )
+        app = FaceAnalysis(
+            name="buffalo_l",
+            allowed_modules=["detection", "recognition"],
+            providers=providers,
+        )
+        app.prepare(ctx_id=0 if use_cuda else -1, det_size=(640, 640))
         _REID_MODEL = app
         return app
     except Exception:
@@ -76,18 +104,10 @@ def _mock_reid_similarity(orig: np.ndarray, shielded: np.ndarray) -> float:
     return float(min(max(sim, 0.0), 0.6))
 
 
-def _extract_embedding(app: object, frame: np.ndarray) -> Optional[np.ndarray]:
-    """从帧中提取最大人脸特征向量。"""
-    try:
-        faces = app.get(frame)  # type: ignore[attr-defined]
-    except Exception:
-        return None
-    if not faces:
-        return None
-    best = max(faces, key=lambda f: float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])))
-    emb = getattr(best, "normed_embedding", None)
+def _normalize_face_embedding(face: object) -> Optional[np.ndarray]:
+    emb = getattr(face, "normed_embedding", None)
     if emb is None:
-        emb = getattr(best, "embedding", None)
+        emb = getattr(face, "embedding", None)
     if emb is None:
         return None
     arr = np.asarray(emb, dtype=np.float64).reshape(-1)
@@ -97,27 +117,131 @@ def _extract_embedding(app: object, frame: np.ndarray) -> Optional[np.ndarray]:
     return arr / norm
 
 
+def _extract_all_embeddings(app: object, frame: np.ndarray) -> List[np.ndarray]:
+    """从帧中提取全部人脸的归一化特征向量列表。"""
+    try:
+        faces = app.get(frame)  # type: ignore[attr-defined]
+    except Exception:
+        return []
+    if not faces:
+        return []
+    embs: List[np.ndarray] = []
+    for face in faces:
+        vec = _normalize_face_embedding(face)
+        if vec is not None:
+            embs.append(vec)
+    return embs
+
+
+def _extract_embedding(app: object, frame: np.ndarray) -> Optional[np.ndarray]:
+    """从帧中提取最大人脸特征向量（向后兼容接口）。"""
+    try:
+        faces = app.get(frame)  # type: ignore[attr-defined]
+    except Exception:
+        return None
+    if not faces:
+        return None
+    best = max(faces, key=lambda f: float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])))
+    return _normalize_face_embedding(best)
+
+
+def _imread_unicode(path: Path) -> Optional[np.ndarray]:
+    """兼容 Windows 中文文件名读取图像，避免 cv2.imread 静默失败。"""
+    if not path.is_file():
+        return None
+    try:
+        raw = np.fromfile(str(path), dtype=np.uint8)
+        if raw.size == 0:
+            return None
+        return cv2.imdecode(raw, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+def _extract_whitelist_embeddings(
+    app: Optional[object], whitelist_images: Optional[Sequence[str | Path]]
+) -> List[np.ndarray]:
+    """从白名单参考照提取主角归一化人脸特征（兼容中文路径与裁剪大头照留白重检）。"""
+    if app is None or not whitelist_images:
+        return []
+    embs: List[np.ndarray] = []
+    for raw_path in whitelist_images:
+        p = Path(str(raw_path))
+        img = _imread_unicode(p)
+        if img is None:
+            continue
+        vec = _extract_embedding(app, img)
+        if vec is None:
+            h, w = img.shape[:2]
+            pad_h, pad_w = max(48, int(h * 0.6)), max(48, int(w * 0.6))
+            padded = cv2.copyMakeBorder(
+                img, pad_h, pad_h, pad_w, pad_w, cv2.BORDER_CONSTANT, value=(128, 128, 128)
+            )
+            vec = _extract_embedding(app, padded)
+        if vec is not None:
+            embs.append(vec)
+    return embs
+
+
+def _is_whitelist_embedding(
+    emb: np.ndarray, whitelist_embs: Sequence[np.ndarray], thresh: float
+) -> bool:
+    if not whitelist_embs:
+        return False
+    return any(float(np.dot(emb, ref)) >= thresh for ref in whitelist_embs)
+
+
 def _real_reid_similarity(
-    app: Optional[object], orig: np.ndarray, shielded: np.ndarray
+    app: Optional[object],
+    orig: np.ndarray,
+    shielded: np.ndarray,
+    whitelist_embs: Optional[Sequence[np.ndarray]] = None,
+    whitelist_thresh: float = 0.42,
 ) -> float:
-    """真实模式下使用 ArcFace 特征余弦相似度，失败时回退启发式估计。"""
+    """
+    真实模式下使用 ArcFace 评估多人脸残余重识别风险：
+      1) 提取原帧全部人脸，剔除属于合法白名单主角的人脸，避免主角豁免被误判为隐私泄露；
+      2) 对原帧中每个需保护路人人脸，计算其与脱敏帧全部人脸的最大余弦相似度，取最大值作为该帧泄露风险。
+    """
     if app is None:
         return _mock_reid_similarity(orig, shielded)
-    e1 = _extract_embedding(app, orig)
-    if e1 is None:
+    orig_embs = _extract_all_embeddings(app, orig)
+    if not orig_embs:
         return 0.0
-    e2 = _extract_embedding(app, shielded)
-    if e2 is None:
-        # 屏蔽后检测不到人脸，视为防御成功
+
+    wl = list(whitelist_embs or [])
+    target_embs = [
+        e for e in orig_embs if not _is_whitelist_embedding(e, wl, whitelist_thresh)
+    ]
+    if not target_embs:
+        # 该帧仅包含合法白名单主角，无路人隐私泄露目标
         return 0.0
-    sim = float(np.dot(e1, e2))
-    return float(min(max(sim, 0.0), 1.0))
+
+    shielded_embs = [
+        e
+        for e in _extract_all_embeddings(app, shielded)
+        if not _is_whitelist_embedding(e, wl, whitelist_thresh)
+    ]
+    if not shielded_embs:
+        # 屏蔽后除合法白名单主角外已无任何残余路人人脸，视为防御成功
+        return 0.0
+
+    max_sim = 0.0
+    for e1 in target_embs:
+        for e2 in shielded_embs:
+            sim = float(np.dot(e1, e2))
+            if sim > max_sim:
+                max_sim = sim
+    return float(min(max(max_sim, 0.0), 1.0))
 
 
 def _sample_frame_pairs(
-    original_path: Path, shielded_path: Path, stride: int
+    original_path: Path,
+    shielded_path: Path,
+    stride: int,
+    start_sec: float = 0.0,
 ) -> List[Tuple[int, np.ndarray, np.ndarray, float]]:
-    """同步抽帧返回 (frame_idx, 原帧, 脱敏帧, fps)。"""
+    """同步抽帧返回 (orig_frame_idx, 原帧, 脱敏帧, fps)，支持 start_sec 时间区间精准对齐。"""
     cap_o = cv2.VideoCapture(str(original_path))
     cap_s = cv2.VideoCapture(str(shielded_path))
     if not cap_o.isOpened():
@@ -129,22 +253,33 @@ def _sample_frame_pairs(
         cap_s.release()
         raise FileNotFoundError(f"无法打开脱敏视频: {shielded_path}")
 
-    fps = float(cap_s.get(cv2.CAP_PROP_FPS) or cap_o.get(cv2.CAP_PROP_FPS) or 25.0)
+    fps_o = float(cap_o.get(cv2.CAP_PROP_FPS) or 0.0)
+    fps_s = float(cap_s.get(cv2.CAP_PROP_FPS) or 0.0)
+    fps = fps_s or fps_o or 25.0
     if fps <= 0:
         fps = 25.0
+    align_fps = fps_o if fps_o > 0 else fps
+    start_frame = int(round(max(0.0, float(start_sec or 0.0)) * align_fps))
+
     pairs: List[Tuple[int, np.ndarray, np.ndarray, float]] = []
-    idx = 0
+    rel_idx = 0
     try:
+        skipped = 0
+        while skipped < start_frame:
+            ok_skip, _ = cap_o.read()
+            if not ok_skip:
+                break
+            skipped += 1
         while True:
             ok_o, frame_o = cap_o.read()
             ok_s, frame_s = cap_s.read()
             if not ok_o or not ok_s:
                 break
-            if idx % stride == 0:
+            if rel_idx % stride == 0:
                 if frame_o.shape != frame_s.shape:
                     frame_s = cv2.resize(frame_s, (frame_o.shape[1], frame_o.shape[0]))
-                pairs.append((idx, frame_o, frame_s, fps))
-            idx += 1
+                pairs.append((start_frame + rel_idx, frame_o, frame_s, fps))
+            rel_idx += 1
     finally:
         cap_o.release()
         cap_s.release()
@@ -288,8 +423,11 @@ def run_audit(
     job_id: Optional[str] = None,
     audit_id: Optional[str] = None,
     progress_cb: Optional[Callable[[str, float, str], None]] = None,
+    start_sec: Optional[float] = None,
+    whitelist_images: Optional[Sequence[str | Path]] = None,
+    whitelist_auth_thresh: float = 0.42,
 ) -> PrivacyAuditReport:
-    """执行完整红蓝安全体检并返回结构化报告。"""
+    """执行完整红蓝安全体检并返回结构化报告（支持裁剪区间对齐与白名单主角豁免排除）。"""
     orig_p = Path(original_path)
     shield_p = Path(shielded_path)
     if not orig_p.is_file():
@@ -300,14 +438,16 @@ def run_audit(
     aid = audit_id or uuid.uuid4().hex[:12]
     stride = max(int(sample_stride), 1)
     crf = int(simulate_reencode_crf)
+    offset_sec = max(0.0, float(start_sec or 0.0))
     metric_psnr, metric_ssim = get_metric_functions()
     use_mock = should_use_mock()
     face_app = None if use_mock else _load_face_analysis()
+    whitelist_embs = _extract_whitelist_embeddings(face_app, whitelist_images)
 
     if progress_cb:
         progress_cb("sampling", 5.0, "正在同步抽帧...")
 
-    pairs = _sample_frame_pairs(orig_p, shield_p, stride)
+    pairs = _sample_frame_pairs(orig_p, shield_p, stride, start_sec=offset_sec)
     if not pairs:
         raise RuntimeError("抽样失败：原始视频与脱敏视频没有可比对的有效帧")
 
@@ -322,7 +462,13 @@ def run_audit(
         if use_mock or face_app is None:
             sim = _mock_reid_similarity(frame_o, frame_s)
         else:
-            sim = _real_reid_similarity(face_app, frame_o, frame_s)
+            sim = _real_reid_similarity(
+                face_app,
+                frame_o,
+                frame_s,
+                whitelist_embs=whitelist_embs,
+                whitelist_thresh=whitelist_auth_thresh,
+            )
         direct_sims.append(sim)
         direct_hits.append(sim >= float(reid_thresh))
 
@@ -340,7 +486,7 @@ def run_audit(
     if progress_cb:
         progress_cb("reencode_eval", 60.0, "正在复测二次压缩后的画质与重识别率...")
 
-    re_pairs = _sample_frame_pairs(orig_p, reencoded_source, stride)
+    re_pairs = _sample_frame_pairs(orig_p, reencoded_source, stride, start_sec=offset_sec)
     if len(re_pairs) != len(pairs):
         re_pairs = pairs if not reencoded_ok else re_pairs
     re_psnr_vals: List[float] = []
@@ -352,7 +498,13 @@ def run_audit(
         if use_mock or face_app is None:
             sim = _mock_reid_similarity(frame_o, frame_re)
         else:
-            sim = _real_reid_similarity(face_app, frame_o, frame_re)
+            sim = _real_reid_similarity(
+                face_app,
+                frame_o,
+                frame_re,
+                whitelist_embs=whitelist_embs,
+                whitelist_thresh=whitelist_auth_thresh,
+            )
         re_sims.append(sim)
         re_hits.append(sim >= float(reid_thresh))
         reencoded_frames[idx] = frame_re

@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +26,9 @@ import numpy as np
 from shared.contracts import ManualMaskOverride, ShieldMode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# 全局 GPU 推理与重识别体检互斥锁，防止手动体检与后台任务并发争抢 12GB 显存
+GPU_INFERENCE_LOCK = threading.Lock()
 
 ProgressCallback = Callable[[int, int, float, str, str], None]
 
@@ -309,13 +314,70 @@ def _draw_debug_boxes(
     return out
 
 
-def _transcode_h264(src: Path, crf: int = 22, preset: str = "ultrafast") -> bool:
-    """调用 imageio_ffmpeg 将视频转为浏览器友好的 H.264，失败时静默跳过。"""
+def _transcode_h264(
+    src: Path,
+    crf: int = 22,
+    preset: str = "ultrafast",
+    audio_source: Optional[Path] = None,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+) -> bool:
+    """调用 imageio_ffmpeg 一次性完成 H.264 封装，并按时间区间无损/AAC 保留原视频音轨。"""
     try:
         import imageio_ffmpeg  # type: ignore
 
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         tmp_h264 = src.with_name(src.stem + "_h264.mp4")
+
+        if audio_source is not None and audio_source.is_file():
+            audio_input_args: List[str] = []
+            if start_sec is not None and start_sec > 0:
+                audio_input_args.extend(["-ss", f"{float(start_sec):.3f}"])
+            if end_sec is not None:
+                dur = float(end_sec) - float(start_sec or 0.0)
+                if dur > 0:
+                    audio_input_args.extend(["-t", f"{dur:.3f}"])
+            audio_input_args.extend(["-i", str(audio_source)])
+
+            # 优先尝试直接拷贝原音轨（零重编码耗时），若封装不兼容再自动回退 AAC
+            for audio_codec_args in (["-c:a", "copy"], ["-c:a", "aac", "-b:a", "128k"]):
+                cmd = [
+                    ffmpeg_exe,
+                    "-y",
+                    "-i",
+                    str(src),
+                    *audio_input_args,
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0?",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    "-preset",
+                    preset,
+                    "-crf",
+                    str(crf),
+                    *audio_codec_args,
+                    "-shortest",
+                    str(tmp_h264),
+                ]
+                res = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if res.returncode == 0 and tmp_h264.is_file() and tmp_h264.stat().st_size > 0:
+                    tmp_h264.replace(src)
+                    return True
+                try:
+                    tmp_h264.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
         subprocess.run(
             [
                 ffmpeg_exe,
@@ -388,6 +450,30 @@ class EngineAdapter:
     def __init__(self) -> None:
         self.whitelist_images: List[str] = []
         self.whitelist_count: int = 0
+        self._cached_pipeline: Optional[Any] = None
+        self._cached_pipeline_key: Optional[Tuple[str, str]] = None
+
+    def _get_or_create_real_pipeline(
+        self,
+        PipelineCls: Any,
+        cfg: Dict[str, Any],
+        core_root: Path,
+        cfg_path: Path,
+        mode: ShieldMode,
+    ) -> Any:
+        """复用已加载的真实引擎模型权重，避免每次离线任务重复冷加载耗时。"""
+        cache_key = (str(core_root), str(cfg_path))
+        pipeline = self._cached_pipeline if self._cached_pipeline_key == cache_key else None
+        if pipeline is None:
+            pipeline = PipelineCls(cfg, mode=mode.value, use_deep_reid=True)
+            self._cached_pipeline = pipeline
+            self._cached_pipeline_key = cache_key
+        else:
+            if getattr(pipeline, "mode", None) != mode.value:
+                pipeline.mode = mode.value
+                pipeline.tracker = pipeline._build_tracker_for_mode(mode.value)
+            pipeline.tracker.reset()
+        return pipeline
 
     @property
     def mock_mode(self) -> bool:
@@ -423,6 +509,9 @@ class EngineAdapter:
 
         if whitelist_images is not None:
             self.register_whitelist_images(whitelist_images)
+            active_wl = list(self.whitelist_images)
+        else:
+            active_wl = list(self.whitelist_images)
 
         in_path = Path(input_video)
         out_path = Path(output_video)
@@ -435,7 +524,15 @@ class EngineAdapter:
             )
         try:
             return self._process_real(
-                in_path, out_path, mode_enum, start_sec, end_sec, draw_debug, overrides, cb
+                in_path,
+                out_path,
+                mode_enum,
+                start_sec,
+                end_sec,
+                draw_debug,
+                overrides,
+                cb,
+                whitelist_images=active_wl,
             )
         except Exception as exc:
             raise RuntimeError(f"真实引擎处理失败: {exc}") from exc
@@ -558,7 +655,14 @@ class EngineAdapter:
             raise ValueError("指定时间区间内没有可处理的视频帧")
 
         progress_cb(processed, processed, 0.0, "transcoding", "正在封装 H.264 输出视频...")
-        _transcode_h264(out_path, crf=22, preset="ultrafast")
+        _transcode_h264(
+            out_path,
+            crf=22,
+            preset="ultrafast",
+            audio_source=in_path,
+            start_sec=start_sec,
+            end_sec=end_sec,
+        )
 
         elapsed = max(time.perf_counter() - t0, 1e-6)
         avg_sigma = float(np.mean(sigmas)) if sigmas else 0.0
@@ -592,6 +696,7 @@ class EngineAdapter:
         draw_debug: bool,
         overrides: Sequence[ManualMaskOverride],
         progress_cb: ProgressCallback,
+        whitelist_images: Optional[Sequence[str]] = None,
     ) -> EngineResult:
         """调用毕设 VideoPrivacyPipeline 完成真实推理，并后处理人工覆写。"""
         PipelineCls, load_config = import_core_pipeline()
@@ -628,13 +733,23 @@ class EngineAdapter:
         tmp_override = out_path.with_name(out_path.stem + "_override.mp4")
 
         try:
-            pipeline = PipelineCls(cfg, mode=mode.value, use_deep_reid=True)
-            if self.whitelist_images:
-                pipeline.register_whitelist_images(self.whitelist_images)
-            progress_cb(0, 0, 0.0, "shielding", "毕设真实引擎推理中...")
-            report = pipeline.process_video(
-                str(trimmed_path), str(raw_output), draw_debug=draw_debug
-            )
+            wl_list = list(whitelist_images) if whitelist_images is not None else list(self.whitelist_images)
+            with GPU_INFERENCE_LOCK:
+                pipeline = self._get_or_create_real_pipeline(
+                    PipelineCls, cfg, core_root, cfg_path, mode
+                )
+                pipeline.register_whitelist_images(
+                    wl_list if mode != ShieldMode.BASELINE_ALL_MASK else []
+                )
+                progress_cb(0, 0, 0.0, "shielding", "毕设真实引擎推理中...")
+                pv_kwargs: Dict[str, Any] = {"draw_debug": draw_debug}
+                try:
+                    if "transcode_h264" in inspect.signature(pipeline.process_video).parameters:
+                        # 交由 Studio 最终一次性封装 H.264 并合流原音轨，消除双重有损压缩
+                        pv_kwargs["transcode_h264"] = False
+                except Exception:
+                    pass
+                report = pipeline.process_video(str(trimmed_path), str(raw_output), **pv_kwargs)
             total_frames = int(getattr(report, "total_frames", 0) or 0)
             progress_cb(
                 total_frames,
@@ -665,9 +780,16 @@ class EngineAdapter:
                 raw_output.replace(out_path)
 
             progress_cb(
-                total_frames, total_frames, 0.0, "transcoding", "正在封装 H.264 输出视频..."
+                total_frames, total_frames, 0.0, "transcoding", "正在封装 H.264 输出视频并保留音轨..."
             )
-            _transcode_h264(out_path, crf=22, preset="fast")
+            _transcode_h264(
+                out_path,
+                crf=22,
+                preset="fast",
+                audio_source=in_path,
+                start_sec=start_sec,
+                end_sec=end_sec,
+            )
             progress_cb(
                 total_frames, total_frames, 0.0, "done", "毕设真实引擎处理完成"
             )
@@ -685,6 +807,12 @@ class EngineAdapter:
                 mock=False,
             )
         finally:
+            for tmp_p in (raw_output, tmp_override):
+                try:
+                    if tmp_p.exists():
+                        tmp_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
             if trim_td is not None:
                 trim_td.cleanup()
 

@@ -95,8 +95,18 @@ _DEBUG_KEYWORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_WHITELIST_NEGATION_RE = re.compile(
+    r"(?:不|不要|不用|别|关闭|禁用|取消|无需|跳过|去除|去掉)[^，。；;\n]{0,6}"
+    r"(?:使用|启用|开启)?(?:白名单|whitelist|保留(?:我|自己|本人)|豁免)",
+    re.IGNORECASE,
+)
 _WHITELIST_RE = re.compile(r"白名单|whitelist|保留(?:我|自己|本人)|豁免", re.IGNORECASE)
 
+_ALL_MASK_NEGATION_RE = re.compile(
+    r"(?:不|不要|不用|别|避免|切勿)[^，。；;\n]{0,6}"
+    r"(?:全员|全部人|所有人|(?<!安)全体|全屏打码|全部打码|全员打码|all[\s_-]?mask)",
+    re.IGNORECASE,
+)
 _ALL_MASK_RE = re.compile(
     r"全员|全部人|所有人|(?<!安)全体|全屏打码|全部打码|全员打码|all[\s_-]?mask", re.IGNORECASE
 )
@@ -198,9 +208,9 @@ def extract_time_range(text: str) -> Tuple[Optional[float], Optional[float]]:
 
 
 def extract_mode(text: str) -> ShieldMode:
-    """按关键词优先级识别四种 ShieldMode。"""
+    """按关键词优先级识别四种 ShieldMode（排除否定句误触发）。"""
 
-    if _ALL_MASK_RE.search(text):
+    if _ALL_MASK_RE.search(text) and not _ALL_MASK_NEGATION_RE.search(text):
         return ShieldMode.BASELINE_ALL_MASK
     if _FREQ_RE.search(text):
         return ShieldMode.PROPOSED_FREQ_SCRAMBLE
@@ -268,6 +278,12 @@ def detect_draw_debug(text: str) -> bool:
     return bool(_DEBUG_KEYWORDS_RE.search(text))
 
 
+def detect_use_whitelist(text: str) -> bool:
+    if _WHITELIST_NEGATION_RE.search(text):
+        return False
+    return bool(_WHITELIST_RE.search(text))
+
+
 def fallback_parse(instruction: str) -> PlanIntent:
     """确定性规则兜底解析器。"""
 
@@ -277,7 +293,7 @@ def fallback_parse(instruction: str) -> PlanIntent:
     crf, explicit_crf = extract_crf(text)
     auto_audit = detect_auto_audit(text, explicit_crf)
     draw_debug = detect_draw_debug(text)
-    use_whitelist = bool(_WHITELIST_RE.search(text))
+    use_whitelist = detect_use_whitelist(text)
     plan_only = detect_plan_only(text)
     return PlanIntent(
         mode=mode,
@@ -522,7 +538,7 @@ async def _call_llm(
 
     own_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=timeout, transport=transport)
+        client = httpx.AsyncClient(timeout=timeout, transport=transport, trust_env=False)
     try:
         response = await client.post(url, json=payload, headers=headers)
         if response.status_code >= 400:

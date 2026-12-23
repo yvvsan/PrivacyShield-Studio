@@ -90,17 +90,17 @@ def _get_poll_interval(override: Optional[float] = None) -> float:
 def _get_max_polls(override: Optional[int] = None) -> int:
     if override is not None:
         return max(1, int(override))
-    raw = os.getenv("PSS_AGENT_MAX_POLLS", "240")
+    raw = os.getenv("PSS_AGENT_MAX_POLLS", "2400")
     try:
         return max(1, int(raw))
     except ValueError:
-        return 240
+        return 2400
 
 
 def create_backend_client(
     *,
     transport: Optional[httpx.AsyncBaseTransport] = None,
-    timeout: float = 60.0,
+    timeout: float = 600.0,
 ) -> httpx.AsyncClient:
     """创建访问后端的异步 HTTP 客户端（禁用系统代理避免本地回环被劫持）。"""
 

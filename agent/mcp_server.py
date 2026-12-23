@@ -101,6 +101,8 @@ async def run_video_privacy_shield(
     start_sec: Optional[float] = None,
     end_sec: Optional[float] = None,
     auto_audit: bool = True,
+    audit_crf: int = 28,
+    draw_debug: bool = False,
 ) -> str:
     """触发视频隐私脱敏任务；auto_audit=True 时完成后自动执行红蓝安全体检并返回结果。"""
 
@@ -120,9 +122,9 @@ async def run_video_privacy_shield(
         mode=parsed_mode,
         start_sec=start_sec,
         end_sec=end_sec,
-        draw_debug=False,
+        draw_debug=bool(draw_debug),
         auto_audit=bool(auto_audit),
-        audit_crf=28,
+        audit_crf=clamp_crf(audit_crf),
         use_whitelist=bool(whitelist_profile_id),
         plan_only=False,
     )

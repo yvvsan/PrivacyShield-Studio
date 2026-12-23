@@ -18,12 +18,13 @@ from shared.contracts import (
     JobStatus,
     ShieldJobRequest,
     ShieldJobResult,
+    ShieldMode,
     VideoAsset,
     WhitelistProfile,
 )
 
 from backend.auditor import run_audit
-from backend.engine_adapter import EngineAdapter
+from backend.engine_adapter import GPU_INFERENCE_LOCK, get_engine_adapter
 from backend.paths import outputs_dir
 from backend.store import get_store
 
@@ -59,7 +60,7 @@ class JobManager:
         """服务重启时回收残留的 queued/running 僵尸任务，并清理中间临时视频。"""
         store = get_store()
         recovered = 0
-        now = datetime.now()
+        now = datetime.utcnow()
         for job in store.list_jobs():
             if job.status in (JobStatus.QUEUED, JobStatus.RUNNING):
                 job.status = JobStatus.FAILED
@@ -68,7 +69,7 @@ class JobManager:
                 store.update_job(job)
                 recovered += 1
         out_root = outputs_dir()
-        for pattern in ("*_raw.mp4", "*_override.mp4"):
+        for pattern in ("*_raw.mp4", "*_override.mp4", "*_h264.mp4"):
             for tmp_file in out_root.glob(pattern):
                 try:
                     tmp_file.unlink(missing_ok=True)
@@ -254,7 +255,7 @@ class JobManager:
                 if profile is not None:
                     whitelist_images = list(profile.image_paths)
 
-            adapter = EngineAdapter()
+            adapter = get_engine_adapter()
             out_path = outputs_dir() / f"{job_id}.mp4"
 
             def progress_cb(
@@ -323,16 +324,26 @@ class JobManager:
                         message="自动触发红蓝隐私安全体检...",
                     )
                 )
-                audit_call = functools.partial(
-                    run_audit,
-                    original_path=input_path,
-                    shielded_path=result.output_path,
-                    simulate_reencode_crf=request.audit_crf,
-                    sample_stride=10,
-                    reid_thresh=0.35,
-                    job_id=job_id,
+                audit_wl = (
+                    whitelist_images
+                    if request.mode != ShieldMode.BASELINE_ALL_MASK
+                    else []
                 )
-                report = await asyncio.to_thread(audit_call)
+
+                def _locked_audit():
+                    with GPU_INFERENCE_LOCK:
+                        return run_audit(
+                            original_path=input_path,
+                            shielded_path=result.output_path,
+                            simulate_reencode_crf=request.audit_crf,
+                            sample_stride=10,
+                            reid_thresh=0.35,
+                            job_id=job_id,
+                            start_sec=request.start_sec,
+                            whitelist_images=audit_wl,
+                        )
+
+                report = await asyncio.to_thread(_locked_audit)
                 store.save_audit(report)
                 job.audit_id = report.audit_id
                 store.update_job(job)

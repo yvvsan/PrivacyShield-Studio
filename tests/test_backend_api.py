@@ -383,3 +383,135 @@ def test_recover_stale_jobs_marks_interrupted_jobs_failed(client, uploaded_video
     assert updated is not None
     assert updated.status == JobStatus.FAILED
     assert updated.error and "中断" in updated.error
+
+
+def test_audit_start_sec_alignment():
+    """验证 start_sec > 0 裁剪区间下，红蓝体检与原片对应偏移帧精准对齐。"""
+    from backend.auditor import _sample_frame_pairs
+
+    orig_path = _TEST_STORAGE / "align_orig.mp4"
+    trim_path = _TEST_STORAGE / "align_trim.mp4"
+    fps = 10.0
+    w, h = 160, 120
+
+    # 原片 20 帧：前 10 帧（0~1s）纯黑，后 10 帧（1~2s）纯亮灰（200）
+    w_orig = cv2.VideoWriter(str(orig_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    for i in range(20):
+        val = 10 if i < 10 else 200
+        w_orig.write(np.full((h, w, 3), val, dtype=np.uint8))
+    w_orig.release()
+
+    # 裁剪输出（start_sec=1.0）：10 帧纯亮灰（200）
+    w_trim = cv2.VideoWriter(str(trim_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    for _ in range(10):
+        w_trim.write(np.full((h, w, 3), 200, dtype=np.uint8))
+    w_trim.release()
+
+    pairs = _sample_frame_pairs(orig_path, trim_path, stride=5, start_sec=1.0)
+    assert len(pairs) >= 2
+    # 第一对采样帧应来自原片第 10 帧，像素均值应贴近 200 而非第 0 帧的 10
+    first_idx, frame_o, frame_s, _ = pairs[0]
+    assert first_idx == 10
+    assert float(np.mean(frame_o)) > 180.0
+    assert abs(float(np.mean(frame_o)) - float(np.mean(frame_s))) < 15.0
+
+
+def test_audit_real_reid_excludes_whitelist_and_catches_small_bystander():
+    """验证多人脸重识别体检：白名单大脸豁免不误报，角落小脸路人漏遮立刻检出。"""
+    from backend.auditor import _real_reid_similarity
+
+    class FakeFace:
+        def __init__(self, bbox, emb):
+            self.bbox = bbox
+            self.normed_embedding = np.asarray(emb, dtype=np.float64)
+
+    emb_host = np.array([1.0, 0.0, 0.0, 0.0])
+    emb_bystander = np.array([0.0, 1.0, 0.0, 0.0])
+
+    # 场景 1：画面仅有大脸白名单主角（未打码），应返回 0.0 不误报
+    class HostOnlyApp:
+        def get(self, frame):
+            return [FakeFace([10, 10, 200, 200], emb_host)]
+
+    dummy = np.zeros((64, 64, 3), dtype=np.uint8)
+    sim_host_only = _real_reid_similarity(
+        HostOnlyApp(), dummy, dummy, whitelist_embs=[emb_host], whitelist_thresh=0.42
+    )
+    assert sim_host_only == 0.0
+
+    # 场景 2：大脸主角豁免 + 小脸路人漏遮，应精准报出路人高相似度（约 1.0）
+    class HostAndBystanderApp:
+        def get(self, frame):
+            return [
+                FakeFace([10, 10, 200, 200], emb_host),
+                FakeFace([220, 20, 250, 50], emb_bystander),
+            ]
+
+    sim_leak = _real_reid_similarity(
+        HostAndBystanderApp(), dummy, dummy, whitelist_embs=[emb_host], whitelist_thresh=0.42
+    )
+    assert sim_leak > 0.95
+
+    # 场景 3：大脸主角保留、小脸路人已被成功打码消失，应返回 0.0 安全通过
+    class BystanderMaskedApp:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, frame):
+            self.calls += 1
+            if self.calls == 1:
+                return [
+                    FakeFace([10, 10, 200, 200], emb_host),
+                    FakeFace([220, 20, 250, 50], emb_bystander),
+                ]
+            return [FakeFace([10, 10, 200, 200], emb_host)]
+
+    sim_safe = _real_reid_similarity(
+        BystanderMaskedApp(), dummy, dummy, whitelist_embs=[emb_host], whitelist_thresh=0.42
+    )
+    assert sim_safe < 0.1
+
+
+def test_transcode_preserves_audio_track(client):
+    """验证脱敏导出后完整保留原视频音轨。"""
+    import subprocess
+    import imageio_ffmpeg
+
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    av_src = _TEST_STORAGE / "with_audio.mp4"
+    # 生成 1 秒 10fps 视频 + 440Hz 正弦波 AAC 音轨
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=10",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-shortest",
+        str(av_src),
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if res.returncode != 0 or not av_src.is_file():
+        pytest.skip("ffmpeg lavfi 合成测试音视频不可用")
+
+    with open(av_src, "rb") as f:
+        up = client.post(
+            API_ROUTES["upload_video"],
+            files={"file": ("with_audio.mp4", f, "video/mp4")},
+        )
+    assert up.status_code == 200, up.text
+    vid = up.json()["video_id"]
+
+    job_resp = client.post(
+        API_ROUTES["create_job"],
+        json={"video_id": vid, "mode": "proposed_freq_scramble", "auto_audit": False},
+    )
+    assert job_resp.status_code == 200, job_resp.text
+    done = _wait_job(client, job_resp.json()["job_id"])
+    assert done["status"] == JobStatus.COMPLETED.value, done
+
+    probe = subprocess.run(
+        [ffmpeg_exe, "-i", done["output_video_path"]],
+        capture_output=True,
+        text=True,
+    )
+    assert "Audio:" in probe.stderr, f"导出视频丢失原音轨:\n{probe.stderr}"

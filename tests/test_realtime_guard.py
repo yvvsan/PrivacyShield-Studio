@@ -209,3 +209,37 @@ def test_realtime_api_end_to_end(client, demo_video_path, whitelist_profile):
         stop_resp = client.post(API_ROUTES["realtime_stop"])
         assert stop_resp.status_code == 200
         assert stop_resp.json()["running"] is False
+
+
+def test_realtime_tracker_zero_lookahead_and_whitelist_hot_clear():
+    """验证实时配置将 lookahead_window 归零，且清空白名单彻底复位外观记忆与已放行轨迹。"""
+    from backend.engine_adapter import core_available, ensure_core_on_path
+
+    if not core_available():
+        pytest.skip("未检测到毕设核心仓库")
+    ensure_core_on_path()
+    from src.schemas import IdentityState
+    from src.tracker.dual_cue_tracker import DualCuePrivacyTracker, TrackRecord
+
+    tracker = DualCuePrivacyTracker({"privacy_first": {"lookahead_window": 6}})
+    assert tracker.lookahead_window == 6
+    RealtimeStreamGuard._configure_realtime_tracker(tracker)
+    assert tracker.lookahead_window == 0
+    assert tracker.enable_backward_backfill is False
+    assert tracker.enable_gap_interpolation is False
+
+    # 模拟已存在白名单与已放行主角轨迹
+    emb = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    tracker.register_whitelist_embeddings([emb])
+    tracker.whitelist_body_proto = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+    tracker.tracks[1] = TrackRecord(
+        track_id=1, state=IdentityState.AUTHORIZED, auth_hits=5, auth_takeover_streak=3
+    )
+
+    # 热清空白名单后，外观记忆必须清空且旧轨迹立刻恢复 PROTECTED
+    tracker.register_whitelist_embeddings([])
+    assert tracker.whitelist_face_embs == []
+    assert tracker.whitelist_body_proto is None
+    assert tracker.tracks[1].state == IdentityState.PROTECTED
+    assert tracker.tracks[1].auth_hits == 0
+    assert tracker.tracks[1].auth_takeover_streak == 0
